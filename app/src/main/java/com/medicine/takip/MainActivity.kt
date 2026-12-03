@@ -3,12 +3,15 @@ package com.medicine.takip
 import android.Manifest
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
+import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -30,7 +33,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.FileNotFoundException
 import java.time.*
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -41,6 +47,8 @@ private val headerFormat = DateTimeFormatter.ofPattern("d MMMM, EEEE", Locale.fo
 private val clockFormat = DateTimeFormatter.ofPattern("HH:mm")
 private val weekdays = listOf("Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz")
 private const val ALL_DAYS = 0b1111111
+private const val PDF_TYPE = "application/pdf"
+private val reportPeriods = listOf(6 to "6 ay", 12 to "1 yıl", 24 to "2 yıl")
 private fun timeLabel(minute: Int) = LocalTime.of(minute / 60, minute % 60).format(clockFormat)
 private fun dateLabel(day: Long) = LocalDate.ofEpochDay(day).format(calendarFormat)
 
@@ -94,15 +102,19 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Tracker(
     store: DoseStore, notifications: Boolean, exact: Boolean,
     enableNotifications: () -> Unit, enableExact: () -> Unit
 ) {
+    val context = LocalContext.current
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var editorId by rememberSaveable { mutableStateOf<Long?>(null) }
     var correction by remember { mutableStateOf<Dose?>(null) }
     var boxPlanId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var deletePlanId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var pdfError by rememberSaveable { mutableStateOf<String?>(null) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val today = Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault()).toLocalDate().toEpochDay()
     val plans by remember { store.dao.observePlans() }.collectAsState(emptyList())
@@ -196,6 +208,22 @@ private fun Tracker(
                                 Text(days + " · " + plan.times.split(",").joinToString(" / ") { timeLabel(it.toInt()) })
                                 Text(dateLabel(plan.start) + (plan.end?.let { " – " + dateLabel(it) } ?: " itibarıyla"))
                                 if (!plan.active) Text("Duraklatıldı", color = teal)
+                                plan.reportEnd()?.let { end ->
+                                    val remaining = end.toEpochDay() - today
+                                    val status = when {
+                                        remaining < 0 -> "Raporun süresi doldu"
+                                        remaining == 0L -> "Rapor bugün bitiyor"
+                                        remaining <= 30 -> "Rapor bitimine $remaining gün kaldı"
+                                        else -> "Raporlu"
+                                    }
+                                    Text(status, color = if (remaining <= 30) MaterialTheme.colorScheme.error else teal)
+                                    Text("Rapor bitişi · ${end.format(calendarFormat)}")
+                                    plan.reportPdfUri?.let { uri ->
+                                        TextButton(onClick = {
+                                            scope.launch { pdfError = openReportPdf(context, Uri.parse(uri)) }
+                                        }) { Text("Rapor PDF’sini aç") }
+                                    }
+                                }
                                 val unit = plan.stockUnit
                                 val balance = balances[plan.id]
                                 if (unit != null && balance != null) {
@@ -216,10 +244,13 @@ private fun Tracker(
                                     }
                                     TextButton(onClick = { boxPlanId = plan.id }) { Text("Yeni kutuya başla") }
                                 }
-                                Row {
+                                FlowRow {
                                     TextButton(onClick = { editorId = plan.id }) { Text("Düzenle") }
                                     TextButton(onClick = { scope.launch { store.save(plan.copy(active = !plan.active)) } }) {
                                         Text(if (plan.active) "Duraklat" else "Devam et")
+                                    }
+                                    TextButton(onClick = { deletePlanId = plan.id }) {
+                                        Text("Sil", color = MaterialTheme.colorScheme.error)
                                     }
                                 }
                             }
@@ -240,18 +271,38 @@ private fun Tracker(
     }
     val editing = plans.firstOrNull { it.id == editorId }
     if (editorId == 0L || editing != null) {
-        PlanEditor(editing, close = { editorId = null }) { plan, initialStock ->
-            scope.launch {
-                store.save(plan, initialStock)
-                editorId = null
+        PlanEditor(editing, close = { editorId = null }) { plan, initialStock, persistPdf ->
+            store.save(plan, initialStock, persistPdf).also { saved ->
+                if (saved) editorId = null
             }
         }
+    }
+    pdfError?.let { message ->
+        AlertDialog(onDismissRequest = { pdfError = null }, title = { Text("Rapor PDF’si açılamadı") },
+            text = { Text(message) },
+            confirmButton = { TextButton(onClick = { pdfError = null }) { Text("Tamam") } })
     }
     plans.firstOrNull { it.id == boxPlanId }?.let { plan ->
         OpenBoxDialog(plan, close = { boxPlanId = null }) { quantity ->
             boxPlanId = null
             scope.launch { store.openBox(plan.id, quantity) }
         }
+    }
+    plans.firstOrNull { it.id == deletePlanId }?.let { plan ->
+        AlertDialog(
+            onDismissRequest = { deletePlanId = null },
+            title = { Text("İlaç silinsin mi?") },
+            text = { Text("“${plan.name}” ile birlikte doz geçmişi ve kutu kayıtları silinecek. Bu işlem geri alınamaz.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    deletePlanId = null
+                    scope.launch { store.delete(plan.id) }
+                }) { Text("İlacı sil", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletePlanId = null }) { Text("Vazgeç") }
+            }
+        )
     }
     correction?.let { dose ->
         AlertDialog(onDismissRequest = { correction = null }, title = { Text("Doz kaydını düzelt") },
@@ -310,8 +361,9 @@ private fun localTimeLabel(millis: Long): String = Instant.ofEpochMilli(millis)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PlanEditor(plan: Plan?, close: () -> Unit, save: (Plan, Long?) -> Unit) {
+private fun PlanEditor(plan: Plan?, close: () -> Unit, save: suspend (Plan, Long?, Boolean) -> Boolean) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var name by rememberSaveable { mutableStateOf(plan?.name.orEmpty()) }
     var amount by rememberSaveable { mutableStateOf(plan?.amount.orEmpty()) }
     var stockUnit by rememberSaveable { mutableStateOf(plan?.stockUnit) }
@@ -323,6 +375,19 @@ private fun PlanEditor(plan: Plan?, close: () -> Unit, save: (Plan, Long?) -> Un
     var times by rememberSaveable { mutableStateOf(plan?.times.orEmpty()) }
     var start by rememberSaveable { mutableLongStateOf(plan?.start ?: LocalDate.now().toEpochDay()) }
     var end by rememberSaveable { mutableStateOf(plan?.end) }
+    var reported by rememberSaveable { mutableStateOf(plan?.reportStart != null) }
+    var reportStart by rememberSaveable { mutableStateOf(plan?.reportStart) }
+    var reportMonths by rememberSaveable { mutableStateOf(plan?.reportMonths) }
+    var reportPdfUri by rememberSaveable { mutableStateOf(plan?.reportPdfUri) }
+    var pdfPicked by rememberSaveable { mutableStateOf(false) }
+    var pdfError by rememberSaveable { mutableStateOf<String?>(null) }
+    val pickPdf = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && uri.scheme == "content") {
+            reportPdfUri = uri.toString()
+            pdfPicked = true
+            pdfError = null
+        }
+    }
     var saving by remember { mutableStateOf(false) }
     var submitted by rememberSaveable { mutableStateOf(false) }
     val minutes = times.split(",").mapNotNull(String::toIntOrNull).distinct().sorted()
@@ -333,6 +398,9 @@ private fun PlanEditor(plan: Plan?, close: () -> Unit, save: (Plan, Long?) -> Un
     val initial = if (enablingStock && unit != null) {
         if (initialText.isBlank()) box else parseQuantity(initialText, unit)
     } else null
+    val reportEnd = reportStart?.let { day ->
+        reportMonths?.let { months -> LocalDate.ofEpochDay(day).plusMonths(months.toLong()) }
+    }
     val error = when {
         name.isBlank() -> "İlaç adını gir."
         unit == null && amount.isBlank() -> "Her kullanım için dozu gir."
@@ -343,6 +411,8 @@ private fun PlanEditor(plan: Plan?, close: () -> Unit, save: (Plan, Long?) -> Un
         days == 0 -> "Her gün kutusunu işaretle veya en az bir gün seç."
         minutes.isEmpty() -> "En az bir hatırlatma saati ekle."
         end?.let { it < start } == true -> "Bitiş tarihi başlangıçtan önce olamaz."
+        reported && reportStart == null -> "Rapor başlangıç tarihini seç."
+        reported && reportMonths == null -> "Rapor süresini seç."
         else -> null
     }
 
@@ -358,6 +428,45 @@ private fun PlanEditor(plan: Plan?, close: () -> Unit, save: (Plan, Long?) -> Un
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(name, { name = it }, label = { Text("İlaç adı") }, singleLine = true)
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(
+                        value = reported, role = Role.Checkbox, onValueChange = { reported = it }
+                    ),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Checkbox(checked = reported, onCheckedChange = null)
+                    Text("Raporlu")
+                }
+                if (reported) {
+                    TextButton(onClick = {
+                        selectDate(reportStart ?: LocalDate.now().toEpochDay()) { reportStart = it }
+                    }) {
+                        Text(reportStart?.let { "Rapor başlangıcı · ${dateLabel(it)}" } ?: "Rapor başlangıcını seç")
+                    }
+                    Text("Rapor süresi")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        reportPeriods.forEach { (months, label) ->
+                            FilterChip(selected = reportMonths == months,
+                                onClick = { reportMonths = months }, label = { Text(label) })
+                        }
+                    }
+                    reportEnd?.let { Text("Rapor bitişi · ${it.format(calendarFormat)}") }
+                    FlowRow {
+                        TextButton(onClick = {
+                            try {
+                                pickPdf.launch(arrayOf(PDF_TYPE))
+                            } catch (_: ActivityNotFoundException) {
+                                pdfError = "Bu telefonda Android dosya seçicisi açılamadı."
+                            }
+                        }) { Text(if (reportPdfUri == null) "Rapor PDF’si seç" else "Rapor PDF’sini değiştir") }
+                        if (reportPdfUri != null) TextButton(onClick = {
+                            reportPdfUri = null
+                            pdfPicked = false
+                            pdfError = null
+                        }) { Text("PDF bağlantısını kaldır") }
+                    }
+                }
                 if (plan?.stockUnit == null) {
                     Box {
                         TextButton(onClick = { unitMenu = true }) {
@@ -440,6 +549,9 @@ private fun PlanEditor(plan: Plan?, close: () -> Unit, save: (Plan, Long?) -> Un
                     Text(error, color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodySmall)
                 }
+                if (reported) pdfError?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
                 TextButton(enabled = !saving, onClick = {
                     submitted = true
                     if (error == null) {
@@ -447,15 +559,44 @@ private fun PlanEditor(plan: Plan?, close: () -> Unit, save: (Plan, Long?) -> Un
                         val doseLabel = if (unit != null && doseQuantity != null) {
                             "${quantityLabel(doseQuantity)} $unit"
                         } else amount.trim()
-                        save(Plan(plan?.id ?: 0L, name.trim(), doseLabel, days,
+                        val updated = Plan(plan?.id ?: 0L, name.trim(), doseLabel, days,
                             minutes.joinToString(","), start, end, plan?.active ?: true,
-                            stockUnit = unit, boxQuantity = box, doseQuantity = doseQuantity), initial)
+                            stockUnit = unit, boxQuantity = box, doseQuantity = doseQuantity,
+                            reportStart = reportStart.takeIf { reported },
+                            reportMonths = reportMonths.takeIf { reported },
+                            reportPdfUri = reportPdfUri.takeIf { reported })
+                        scope.launch {
+                            if (!save(updated, initial, reported && pdfPicked)) {
+                                saving = false
+                                pdfError = "PDF erişimi kaydedilemedi. Dosyayı yeniden seç veya bağlantıyı kaldır."
+                            }
+                        }
                     }
                 }) { Text("Kaydet") }
             }
         },
         dismissButton = { TextButton(enabled = !saving, onClick = close) { Text("Vazgeç") } }
     )
+}
+
+private suspend fun openReportPdf(context: Context, uri: Uri): String? {
+    val unavailable = "Dosyaya erişilemiyor. İlaç kaydını düzenleyip PDF’yi yeniden seç."
+    try {
+        val readable = withContext(Dispatchers.IO) {
+            context.contentResolver.openFileDescriptor(uri, "r")?.use { true } ?: false
+        }
+        if (!readable) return unavailable
+        context.startActivity(Intent(Intent.ACTION_VIEW)
+            .setDataAndType(uri, PDF_TYPE)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+        return null
+    } catch (_: FileNotFoundException) {
+        return unavailable
+    } catch (_: SecurityException) {
+        return unavailable
+    } catch (_: ActivityNotFoundException) {
+        return "Telefonda PDF açabilen bir uygulama bulunamadı."
+    }
 }
 
 @Composable

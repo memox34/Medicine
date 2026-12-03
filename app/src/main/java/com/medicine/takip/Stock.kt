@@ -5,7 +5,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 
-internal val stockUnits = listOf("tablet", "draje", "poşet", "mL","mg")
+internal val stockUnits = listOf("tablet", "draje", "poşet", "mL","mg","Fıss")
 
 // Store all amounts as thousandths of the selected unit.
 internal fun parseQuantity(text: String, unit: String): Long? {

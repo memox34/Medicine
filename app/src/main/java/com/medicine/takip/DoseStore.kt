@@ -1,6 +1,8 @@
 package com.medicine.takip
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.room.*
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
@@ -23,8 +25,17 @@ data class Plan(
     val effectiveFrom: Long = 0,
     val stockUnit: String? = null,
     val boxQuantity: Long? = null,
-    val doseQuantity: Long? = null
-)
+    val doseQuantity: Long? = null,
+    val reportStart: Long? = null,
+    val reportMonths: Int? = null,
+    val reportPdfUri: String? = null
+) {
+    fun reportEnd(): LocalDate? {
+        val startDay = reportStart ?: return null
+        val months = reportMonths ?: return null
+        return LocalDate.ofEpochDay(startDay).plusMonths(months.toLong())
+    }
+}
 
 @Entity(indices = [Index("planId")])
 data class StockBox(
@@ -86,28 +97,44 @@ interface DoseDao {
     @Insert suspend fun insertPlan(plan: Plan): Long
     @Insert suspend fun insertBox(box: StockBox)
     @Query("SELECT * FROM Plan WHERE id = :id") suspend fun plan(id: Long): Plan?
+    @Query("SELECT EXISTS(SELECT 1 FROM Plan WHERE reportPdfUri = :uri)")
+    suspend fun isReportPdfLinked(uri: String): Boolean
     @Update suspend fun updatePlan(plan: Plan)
     @Update suspend fun updateDose(dose: Dose)
     @Delete suspend fun deleteDoses(doses: List<Dose>)
+    @Query("SELECT id FROM Dose WHERE planId = :planId AND state = 'pending'")
+    suspend fun pendingIds(planId: Long): List<Long>
+    @Query("DELETE FROM Dose WHERE planId = :planId") suspend fun deletePlanDoses(planId: Long)
+    @Query("DELETE FROM StockBox WHERE planId = :planId") suspend fun deletePlanBoxes(planId: Long)
+    @Query("DELETE FROM Plan WHERE id = :planId") suspend fun deletePlan(planId: Long)
 }
 
-@Database(entities = [Plan::class, Dose::class, StockBox::class], version = 2, exportSchema = false)
+@Database(entities = [Plan::class, Dose::class, StockBox::class], version = 4, exportSchema = false)
 abstract class DoseDatabase : RoomDatabase() {
     abstract fun dao(): DoseDao
 }
 
 class DoseStore private constructor(private val context: Context) {
     private val db = Room.databaseBuilder(context, DoseDatabase::class.java, "medicine.db")
-        .addMigrations(stockMigration).build()
+        .addMigrations(stockMigration, reportMigration, reportPdfMigration).build()
     val dao = db.dao()
     private val lock = Mutex()
 
-    suspend fun save(plan: Plan, initialStock: Long? = null) = lock.withLock {
+    suspend fun save(plan: Plan, initialStock: Long? = null, persistPdf: Boolean = false): Boolean = lock.withLock {
+        val previous = dao.plan(plan.id)
+        if (plan.id != 0L && previous == null) return@withLock false
+        val pdf = plan.reportPdfUri
+        if (persistPdf && pdf != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(Uri.parse(pdf), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (_: SecurityException) {
+                return@withLock false
+            }
+        }
         val now = System.currentTimeMillis()
         val zone = ZoneId.systemDefault()
         val obsolete = db.withTransaction {
             val current = plan.copy(generatedThrough = null, effectiveFrom = now)
-            val previous = dao.plan(plan.id)
             val planId = if (previous == null) dao.insertPlan(current) else plan.id
             if (initialStock != null && previous?.stockUnit == null) {
                 dao.insertBox(StockBox(planId = planId, quantity = initialStock, openedAt = now))
@@ -128,14 +155,40 @@ class DoseStore private constructor(private val context: Context) {
                 future
             }
         }
+        previous?.reportPdfUri?.takeIf { it != pdf }?.let { releaseReportPdf(it) }
         obsolete.forEach { Reminders.dismiss(context, it.id) }
         reconcile(now, zone)
+        true
     }
 
     suspend fun openBox(planId: Long, quantity: Long) = lock.withLock {
         val plan = dao.plan(planId)
         if (plan?.stockUnit != null && quantity > 0) {
             dao.insertBox(StockBox(planId = planId, quantity = quantity, openedAt = System.currentTimeMillis()))
+        }
+    }
+
+    suspend fun delete(planId: Long) = lock.withLock {
+        val pdf = dao.plan(planId)?.reportPdfUri
+        val pending = db.withTransaction {
+            val ids = dao.pendingIds(planId)
+            dao.deletePlanDoses(planId)
+            dao.deletePlanBoxes(planId)
+            dao.deletePlan(planId)
+            ids
+        }
+        pdf?.let { releaseReportPdf(it) }
+        pending.forEach { Reminders.dismiss(context, it) }
+        reconcile(System.currentTimeMillis(), ZoneId.systemDefault())
+    }
+
+    private suspend fun releaseReportPdf(uri: String) {
+        if (!dao.isReportPdfLinked(uri)) {
+            try {
+                context.contentResolver.releasePersistableUriPermission(Uri.parse(uri), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (_: SecurityException) {
+                // The document provider has already revoked access.
+            }
         }
     }
 
@@ -229,5 +282,18 @@ private val stockMigration = object : Migration(1, 2) {
             )
         """.trimIndent())
         db.execSQL("CREATE INDEX index_StockBox_planId ON StockBox (planId)")
+    }
+}
+
+private val reportMigration = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE Plan ADD COLUMN reportStart INTEGER")
+        db.execSQL("ALTER TABLE Plan ADD COLUMN reportMonths INTEGER")
+    }
+}
+
+private val reportPdfMigration = object : Migration(3, 4) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE Plan ADD COLUMN reportPdfUri TEXT")
     }
 }
