@@ -46,14 +46,14 @@ object Reminders {
     }
 
     @SuppressLint("MissingPermission")
-    fun show(context: Context, dose: Dose): Boolean {
+    fun show(context: Context, dose: Dose, profileName: String? = null): Boolean {
         if (!enabled(context)) return false
         val open = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val notification = Notification.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_dose)
-            .setContentTitle(dose.name)
+            .setContentTitle(profileName?.let { "$it · ${dose.name}" } ?: dose.name)
             .setContentText(dose.amount)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setContentIntent(open)

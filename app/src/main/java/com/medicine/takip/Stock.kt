@@ -5,7 +5,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 
-internal val stockUnits = listOf("tablet", "draje", "poşet", "mL","mg","Fıss")
+internal val stockUnits = listOf("tablet", "draje", "poşet", "mL","mg","Fıss","Krem","Şurup/Sıvı","Bant","Damla","Inhaler",)
 
 // Store all amounts as thousandths of the selected unit.
 internal fun parseQuantity(text: String, unit: String): Long? {
@@ -28,7 +28,7 @@ internal fun forecastStock(
     var remaining = balance.coerceAtLeast(0)
     var lastCovered: PlannedUse? = null
     for (dose in pending.filter { it.planId == plan.id && it.stockQuantity != null }
-        .sortedBy { it.reminder(zone) }) {
+        .sortedWith(compareBy({ it.reminder(zone) }, { -it.minute }))) {
         val use = dose.snooze?.let {
             val time = Instant.ofEpochMilli(it).atZone(zone)
             PlannedUse(time.toLocalDate().toEpochDay(), time.hour * 60 + time.minute)
@@ -40,8 +40,9 @@ internal fun forecastStock(
     }
 
     if (!plan.active) return lastCovered?.let { StockForecast(it, null) }
-    val firstDay = maxOf(today + 2, plan.start)
-    val minutes = plan.times.split(",").map(String::toInt)
+    val stockDay = plan.stockCheckedAt?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate().toEpochDay() }
+    val firstDay = maxOf(if (plan.manualTracking) (stockDay ?: today) + 1 else today + 2, plan.start)
+    val minutes = plan.doseSlots()
     val week = buildList {
         for (day in firstDay until firstDay + 7) {
             val weekday = LocalDate.ofEpochDay(day).dayOfWeek.value - 1

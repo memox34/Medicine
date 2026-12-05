@@ -12,6 +12,9 @@ import kotlinx.coroutines.sync.withLock
 import java.time.*
 
 @Entity
+data class FamilyProfile(@PrimaryKey(autoGenerate = true) val id: Long = 0, val name: String)
+
+@Entity
 data class Plan(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,
@@ -28,8 +31,14 @@ data class Plan(
     val doseQuantity: Long? = null,
     val reportStart: Long? = null,
     val reportMonths: Int? = null,
-    val reportPdfUri: String? = null
+    val reportPdfUri: String? = null,
+    val usageNote: String? = null,
+    @ColumnInfo(defaultValue = "0") val profileId: Long = 0,
+    @ColumnInfo(defaultValue = "0") val manualTracking: Boolean = false,
+    val stockCheckedAt: Long? = null,
+    @ColumnInfo(defaultValue = "0") val archived: Boolean = false
 ) {
+    fun doseSlots() = times.split(",").map(String::toInt)
     fun reportEnd(): LocalDate? {
         val startDay = reportStart ?: return null
         val months = reportMonths ?: return null
@@ -42,7 +51,8 @@ data class StockBox(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val planId: Long,
     val quantity: Long,
-    val openedAt: Long
+    val openedAt: Long,
+    @ColumnInfo(defaultValue = "0") val isCorrection: Boolean = false
 )
 
 data class StockBalance(val planId: Long, val balance: Long)
@@ -62,8 +72,10 @@ data class Dose(
     val revision: Int = 0,
     val stockQuantity: Long? = null
 ) {
+    @get:Ignore
+    val hasFixedTime: Boolean get() = minute >= 0
     fun scheduled(zone: ZoneId) = LocalDate.ofEpochDay(day).atStartOfDay()
-        .plusMinutes(minute.toLong()).atZone(zone).toInstant().toEpochMilli()
+        .plusMinutes(minute.coerceAtLeast(0).toLong()).atZone(zone).toInstant().toEpochMilli()
     fun reminder(zone: ZoneId) = snooze ?: scheduled(zone)
     fun expires(zone: ZoneId): Long {
         val midnight = LocalDate.ofEpochDay(day + 1).atStartOfDay(zone).toInstant().toEpochMilli()
@@ -78,19 +90,27 @@ const val MISSED = "missed"
 const val SNOOZE = "snooze"
 const val UNDO = "undo"
 
-@Dao
-interface DoseDao {
-    @Query("SELECT * FROM Plan ORDER BY name COLLATE NOCASE") fun observePlans(): Flow<List<Plan>>
-    @Query("""
+private const val STOCK_BALANCES = """
         SELECT Plan.id AS planId,
             COALESCE((SELECT SUM(quantity) FROM StockBox WHERE planId = Plan.id), 0) -
             COALESCE((SELECT SUM(stockQuantity) FROM Dose WHERE planId = Plan.id AND state = 'taken'), 0) AS balance
         FROM Plan WHERE stockUnit IS NOT NULL
-    """)
+    """
+
+@Dao
+interface DoseDao {
+    @Query("SELECT * FROM FamilyProfile ORDER BY name COLLATE NOCASE") fun observeProfiles(): Flow<List<FamilyProfile>>
+    @Query("SELECT * FROM FamilyProfile WHERE id = :id") suspend fun profile(id: Long): FamilyProfile?
+    @Insert suspend fun insertProfile(profile: FamilyProfile): Long
+    @Query("SELECT * FROM Plan ORDER BY name COLLATE NOCASE") fun observePlans(): Flow<List<Plan>>
+    @Query(STOCK_BALANCES)
     fun observeStock(): Flow<List<StockBalance>>
+    @Query(STOCK_BALANCES + " AND Plan.id = :planId")
+    suspend fun stockBalance(planId: Long): StockBalance?
     @Query("SELECT * FROM Dose WHERE day BETWEEN :day AND :day + 1 OR state != 'pending' OR snooze IS NOT NULL ORDER BY day DESC, minute")
     fun observeDoses(day: Long): Flow<List<Dose>>
-    @Query("SELECT * FROM Plan WHERE active = 1") suspend fun activePlans(): List<Plan>
+    @Query("SELECT * FROM Plan WHERE active = 1 AND manualTracking = 0 AND archived = 0")
+    suspend fun activePlans(): List<Plan>
     @Query("SELECT * FROM Dose WHERE state = 'pending'") suspend fun pending(): List<Dose>
     @Query("SELECT * FROM Dose WHERE id = :id") suspend fun dose(id: Long): Dose?
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insertDoses(doses: List<Dose>)
@@ -109,16 +129,18 @@ interface DoseDao {
     @Query("DELETE FROM Plan WHERE id = :planId") suspend fun deletePlan(planId: Long)
 }
 
-@Database(entities = [Plan::class, Dose::class, StockBox::class], version = 4, exportSchema = false)
+@Database(entities = [Plan::class, Dose::class, StockBox::class, FamilyProfile::class], version = 7, exportSchema = false)
 abstract class DoseDatabase : RoomDatabase() {
     abstract fun dao(): DoseDao
 }
 
 class DoseStore private constructor(private val context: Context) {
     private val db = Room.databaseBuilder(context, DoseDatabase::class.java, "medicine.db")
-        .addMigrations(stockMigration, reportMigration, reportPdfMigration).build()
+        .addMigrations(stockMigration, reportMigration, reportPdfMigration, usageMigration, familyMigration, archiveMigration).build()
     val dao = db.dao()
     private val lock = Mutex()
+
+    suspend fun addProfile(name: String): Long = dao.insertProfile(FamilyProfile(name = name.trim()))
 
     suspend fun save(plan: Plan, initialStock: Long? = null, persistPdf: Boolean = false): Boolean = lock.withLock {
         val previous = dao.plan(plan.id)
@@ -133,8 +155,16 @@ class DoseStore private constructor(private val context: Context) {
         }
         val now = System.currentTimeMillis()
         val zone = ZoneId.systemDefault()
+        val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        val modeChanged = previous != null && previous.times.startsWith("-") != plan.times.startsWith("-")
+        val todayDay = today.toEpochDay()
         val obsolete = db.withTransaction {
-            val current = plan.copy(generatedThrough = null, effectiveFrom = now)
+            val effectiveFrom = if (modeChanged) today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+                else maxOf(now, previous?.effectiveFrom ?: now)
+            val current = plan.copy(generatedThrough = null, effectiveFrom = effectiveFrom,
+                archived = previous?.archived ?: false,
+                stockCheckedAt = if (initialStock != null || (plan.manualTracking && previous?.manualTracking != true))
+                    now else previous?.stockCheckedAt)
             val planId = if (previous == null) dao.insertPlan(current) else plan.id
             if (initialStock != null && previous?.stockUnit == null) {
                 dao.insertBox(StockBox(planId = planId, quantity = initialStock, openedAt = now))
@@ -143,7 +173,11 @@ class DoseStore private constructor(private val context: Context) {
                 emptyList()
             } else {
                 val pending = dao.pending().filter { it.planId == plan.id }
-                val future = pending.filter { it.scheduled(zone) >= now && it.snooze == null }
+                val future = pending.filter {
+                    plan.manualTracking || (it.snooze == null && if (modeChanged && plan.active) it.day > todayDay
+                    else it.scheduled(zone) >= now || (!it.hasFixedTime && it.day == todayDay)
+                    )
+                }
                 dao.deleteDoses(future)
                 if (initialStock != null && previous.stockUnit == null) {
                     val retained = pending - future.toSet()
@@ -161,10 +195,27 @@ class DoseStore private constructor(private val context: Context) {
         true
     }
 
-    suspend fun openBox(planId: Long, quantity: Long) = lock.withLock {
+    suspend fun openBox(planId: Long, quantity: Long) = lock.withLock { db.withTransaction {
         val plan = dao.plan(planId)
         if (plan?.stockUnit != null && quantity > 0) {
-            dao.insertBox(StockBox(planId = planId, quantity = quantity, openedAt = System.currentTimeMillis()))
+            val now = System.currentTimeMillis()
+            dao.insertBox(StockBox(planId = planId, quantity = quantity, openedAt = now))
+            dao.updatePlan(plan.copy(stockCheckedAt = now))
+        }
+    } }
+
+    suspend fun correctStock(planId: Long, quantity: Long) = lock.withLock {
+        if (quantity < 0) return@withLock
+        db.withTransaction {
+            val current = dao.stockBalance(planId)?.balance ?: return@withTransaction
+            val plan = dao.plan(planId) ?: return@withTransaction
+            val now = System.currentTimeMillis()
+            val difference = quantity - current
+            if (difference != 0L) {
+                dao.insertBox(StockBox(planId = planId, quantity = difference,
+                    openedAt = now, isCorrection = true))
+            }
+            dao.updatePlan(plan.copy(stockCheckedAt = now))
         }
     }
 
@@ -180,6 +231,20 @@ class DoseStore private constructor(private val context: Context) {
         pdf?.let { releaseReportPdf(it) }
         pending.forEach { Reminders.dismiss(context, it) }
         reconcile(System.currentTimeMillis(), ZoneId.systemDefault())
+    }
+
+    suspend fun setArchived(planId: Long, archived: Boolean) = lock.withLock {
+        val now = System.currentTimeMillis()
+        val pending = db.withTransaction {
+            val plan = dao.plan(planId) ?: return@withTransaction emptyList()
+            if (plan.archived == archived) return@withTransaction emptyList()
+            val doses = if (archived) dao.pending().filter { it.planId == planId } else emptyList()
+            if (doses.isNotEmpty()) dao.deleteDoses(doses)
+            dao.updatePlan(plan.copy(archived = archived, generatedThrough = null, effectiveFrom = now))
+            doses
+        }
+        pending.forEach { Reminders.dismiss(context, it.id) }
+        reconcile(now, ZoneId.systemDefault())
     }
 
     private suspend fun releaseReportPdf(uri: String) {
@@ -201,9 +266,13 @@ class DoseStore private constructor(private val context: Context) {
                 (correction && dose.state != PENDING && action != SNOOZE))) {
             val updated = when (action) {
                 TAKEN, SKIPPED -> dose.copy(state = action, snooze = null, recordedAt = now)
-                SNOOZE -> dose.copy(snooze = now + 15 * 60 * 1000, notified = false)
+                SNOOZE -> if (dose.hasFixedTime) {
+                    dose.copy(snooze = now + 15 * 60 * 1000, notified = false)
+                } else return@withLock
                 UNDO -> if (correction) {
-                    dose.copy(state = if (now < dose.expires(zone)) PENDING else MISSED, recordedAt = null)
+                    val plan = dao.plan(dose.planId)
+                    val canReopen = now < dose.expires(zone) && plan != null && !plan.manualTracking && !plan.archived
+                    dose.copy(state = if (canReopen) PENDING else MISSED, recordedAt = null)
                 } else return@withLock
                 else -> return@withLock
             }
@@ -225,7 +294,8 @@ class DoseStore private constructor(private val context: Context) {
                 val first = maxOf(plan.start, (plan.generatedThrough ?: (today - 1)) + 1)
                 val last = minOf(plan.end ?: horizon, horizon)
                 if (first > last) continue
-                val minutes = plan.times.split(",").map(String::toInt)
+                val minutes = plan.doseSlots()
+                val firstEffectiveDay = Instant.ofEpochMilli(plan.effectiveFrom).atZone(zone).toLocalDate().toEpochDay()
                 for (day in first..last) {
                     val weekday = LocalDate.ofEpochDay(day).dayOfWeek.value - 1
                     if (plan.days and (1 shl weekday) == 0) continue
@@ -233,7 +303,8 @@ class DoseStore private constructor(private val context: Context) {
                         name = plan.name, amount = plan.amount, stockQuantity = plan.doseQuantity) }
                     dao.insertDoses(doses.filter {
                         // Include the current minute when a program is saved.
-                        it.scheduled(zone) >= plan.effectiveFrom / 60_000 * 60_000
+                        if (it.hasFixedTime) it.scheduled(zone) >= plan.effectiveFrom / 60_000 * 60_000
+                        else it.day >= firstEffectiveDay
                     })
                 }
                 dao.updatePlan(plan.copy(generatedThrough = last))
@@ -248,10 +319,11 @@ class DoseStore private constructor(private val context: Context) {
                 continue
             }
             next = minOf(next, expires)
-            if (dose.notified) continue
+            if (dose.notified || !dose.hasFixedTime) continue
             val reminder = dose.reminder(zone)
             if (reminder <= now) {
-                if (Reminders.show(context, dose)) dao.updateDose(dose.copy(notified = true))
+                val profileName = dao.plan(dose.planId)?.profileId?.takeIf { it != 0L }?.let { dao.profile(it)?.name }
+                if (Reminders.show(context, dose, profileName)) dao.updateDose(dose.copy(notified = true))
             } else {
                 next = minOf(next, reminder)
             }
@@ -295,5 +367,27 @@ private val reportMigration = object : Migration(2, 3) {
 private val reportPdfMigration = object : Migration(3, 4) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL("ALTER TABLE Plan ADD COLUMN reportPdfUri TEXT")
+    }
+}
+
+private val usageMigration = object : Migration(4, 5) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE Plan ADD COLUMN usageNote TEXT")
+        db.execSQL("ALTER TABLE StockBox ADD COLUMN isCorrection INTEGER NOT NULL DEFAULT 0")
+    }
+}
+
+private val familyMigration = object : Migration(5, 6) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("CREATE TABLE FamilyProfile (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, name TEXT NOT NULL)")
+        db.execSQL("ALTER TABLE Plan ADD COLUMN profileId INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE Plan ADD COLUMN manualTracking INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE Plan ADD COLUMN stockCheckedAt INTEGER")
+    }
+}
+
+private val archiveMigration = object : Migration(6, 7) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE Plan ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
     }
 }
