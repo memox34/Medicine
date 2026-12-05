@@ -10,11 +10,15 @@ import android.os.Build
 import kotlinx.coroutines.*
 
 private const val CHANNEL = "dose_reminders"
+const val APPOINTMENT_CHANNEL = "appointment_reminders"
+const val APPOINTMENT_PROFILE = "com.medicine.takip.APPOINTMENT_PROFILE"
 
 object Reminders {
     fun prepare(context: Context): NotificationManager {
         val manager = context.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(CHANNEL, "İlaç hatırlatmaları",
+            NotificationManager.IMPORTANCE_HIGH))
+        manager.createNotificationChannel(NotificationChannel(APPOINTMENT_CHANNEL, "Randevu hatırlatmaları",
             NotificationManager.IMPORTANCE_HIGH))
         return manager
     }
@@ -23,6 +27,12 @@ object Reminders {
         val manager = prepare(context)
         return manager.areNotificationsEnabled() &&
             manager.getNotificationChannel(CHANNEL).importance != NotificationManager.IMPORTANCE_NONE
+    }
+
+    fun appointmentsEnabled(context: Context): Boolean {
+        val manager = prepare(context)
+        return manager.areNotificationsEnabled() &&
+            manager.getNotificationChannel(APPOINTMENT_CHANNEL).importance != NotificationManager.IMPORTANCE_NONE
     }
 
     fun exact(context: Context): Boolean = Build.VERSION.SDK_INT < 31 ||
@@ -70,6 +80,31 @@ object Reminders {
 
     fun dismiss(context: Context, id: Long) {
         context.getSystemService(NotificationManager::class.java).cancel("dose-$id", 1)
+    }
+
+    @SuppressLint("MissingPermission")
+    fun showAppointment(context: Context, appointment: Appointment, owner: String): Boolean {
+        if (!appointmentsEnabled(context)) return false
+        val open = PendingIntent.getActivity(context, 0,
+            Intent(context, MainActivity::class.java)
+                .setData(Uri.parse("medicine://appointment/${appointment.id}"))
+                .putExtra(APPOINTMENT_PROFILE, appointment.profileId)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val notification = Notification.Builder(context, APPOINTMENT_CHANNEL)
+            .setSmallIcon(R.drawable.ic_dose)
+            .setContentTitle("$owner · Randevu hatırlatması")
+            .setContentText("${appointment.label()} · ${appointment.hospital}")
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setAutoCancel(true)
+            .setContentIntent(open)
+            .build()
+        prepare(context).notify("appointment-${appointment.id}", 1, notification)
+        return true
+    }
+
+    fun dismissAppointment(context: Context, id: Long) {
+        context.getSystemService(NotificationManager::class.java).cancel("appointment-$id", 1)
     }
 }
 

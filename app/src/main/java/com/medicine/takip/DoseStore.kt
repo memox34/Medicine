@@ -99,6 +99,13 @@ private const val STOCK_BALANCES = """
 
 @Dao
 interface DoseDao {
+    @Query("SELECT * FROM Appointment ORDER BY day, minute, id")
+    fun observeAppointments(): Flow<List<Appointment>>
+    @Query("SELECT * FROM Appointment WHERE status = 'scheduled' AND reminderMask != sentMask")
+    suspend fun pendingAppointments(): List<Appointment>
+    @Query("SELECT * FROM Appointment WHERE id = :id") suspend fun appointment(id: Long): Appointment?
+    @Insert suspend fun insertAppointment(appointment: Appointment)
+    @Update suspend fun updateAppointment(appointment: Appointment)
     @Query("SELECT * FROM FamilyProfile ORDER BY name COLLATE NOCASE") fun observeProfiles(): Flow<List<FamilyProfile>>
     @Query("SELECT * FROM FamilyProfile WHERE id = :id") suspend fun profile(id: Long): FamilyProfile?
     @Insert suspend fun insertProfile(profile: FamilyProfile): Long
@@ -129,18 +136,41 @@ interface DoseDao {
     @Query("DELETE FROM Plan WHERE id = :planId") suspend fun deletePlan(planId: Long)
 }
 
-@Database(entities = [Plan::class, Dose::class, StockBox::class, FamilyProfile::class], version = 7, exportSchema = false)
+@Database(entities = [Plan::class, Dose::class, StockBox::class, FamilyProfile::class, Appointment::class],
+    version = 8, exportSchema = false)
 abstract class DoseDatabase : RoomDatabase() {
     abstract fun dao(): DoseDao
 }
 
 class DoseStore private constructor(private val context: Context) {
     private val db = Room.databaseBuilder(context, DoseDatabase::class.java, "medicine.db")
-        .addMigrations(stockMigration, reportMigration, reportPdfMigration, usageMigration, familyMigration, archiveMigration).build()
+        .addMigrations(stockMigration, reportMigration, reportPdfMigration, usageMigration, familyMigration,
+            archiveMigration, appointmentMigration).build()
     val dao = db.dao()
     private val lock = Mutex()
 
     suspend fun addProfile(name: String): Long = dao.insertProfile(FamilyProfile(name = name.trim()))
+
+    suspend fun saveAppointment(appointment: Appointment) = lock.withLock {
+        val previous = dao.appointment(appointment.id)
+        if (appointment.id != 0L && previous == null) return@withLock
+        val now = System.currentTimeMillis()
+        val zone = ZoneId.systemDefault()
+        val rescheduled = previous == null || previous.day != appointment.day ||
+            previous.minute != appointment.minute || previous.status != appointment.status
+        val changedMask = (previous?.reminderMask ?: 0) xor appointment.reminderMask
+        var sentMask = if (rescheduled) 0 else checkNotNull(previous).sentMask and appointment.reminderMask
+        for ((flag, minutes) in appointmentReminders) {
+            if (appointment.reminderMask and flag != 0 && (rescheduled || changedMask and flag != 0) &&
+                appointment.startsAt(zone) - minutes * 60_000L < now) sentMask = sentMask or flag
+        }
+        val current = appointment.copy(sentMask = sentMask)
+        if (previous == null) dao.insertAppointment(current) else {
+            dao.updateAppointment(current)
+            Reminders.dismissAppointment(context, appointment.id)
+        }
+        reconcile(now, zone)
+    }
 
     suspend fun save(plan: Plan, initialStock: Long? = null, persistPdf: Boolean = false): Boolean = lock.withLock {
         val previous = dao.plan(plan.id)
@@ -328,6 +358,22 @@ class DoseStore private constructor(private val context: Context) {
                 next = minOf(next, reminder)
             }
         }
+        for (appointment in dao.pendingAppointments()) {
+            val starts = appointment.startsAt(zone)
+            if (starts <= now) continue
+            var due = 0
+            for ((flag, minutes) in appointmentReminders) {
+                if (appointment.reminderMask and flag == 0 || appointment.sentMask and flag != 0) continue
+                val reminder = starts - minutes * 60_000L
+                if (reminder <= now) due = due or flag else next = minOf(next, reminder)
+            }
+            if (due != 0) {
+                val owner = dao.profile(appointment.profileId)?.name ?: "Ben"
+                if (Reminders.showAppointment(context, appointment, owner)) {
+                    dao.updateAppointment(appointment.copy(sentMask = appointment.sentMask or due))
+                }
+            }
+        }
         Reminders.schedule(context, next)
     }
 
@@ -389,5 +435,18 @@ private val familyMigration = object : Migration(5, 6) {
 private val archiveMigration = object : Migration(6, 7) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL("ALTER TABLE Plan ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
+    }
+}
+
+private val appointmentMigration = object : Migration(7, 8) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("""
+            CREATE TABLE Appointment (
+                id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, profileId INTEGER NOT NULL,
+                day INTEGER NOT NULL, minute INTEGER NOT NULL, hospital TEXT NOT NULL,
+                department TEXT NOT NULL, doctor TEXT NOT NULL, note TEXT NOT NULL,
+                status TEXT NOT NULL, reminderMask INTEGER NOT NULL, sentMask INTEGER NOT NULL
+            )
+        """.trimIndent())
     }
 }

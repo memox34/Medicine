@@ -59,6 +59,8 @@ private fun dateLabel(day: Long) = LocalDate.ofEpochDay(day).format(calendarForm
 class MainActivity : ComponentActivity() {
     private val store by lazy { DoseStore.get(this) }
     private var notifications by mutableStateOf(false)
+    private var appointmentNotifications by mutableStateOf(false)
+    private var appointmentProfile by mutableStateOf<Long?>(null)
     private var exact by mutableStateOf(false)
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         refresh()
@@ -66,13 +68,28 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        readAppointmentLink(intent)
         setContent {
             MaterialTheme(colorScheme = lightColorScheme(
                 primary = teal, background = Color(0xFFF3F7F5), surface = Color.White,
                 secondaryContainer = Color(0xFFD9EEE5), onSecondaryContainer = Color(0xFF12493D)
             )) {
-                Tracker(store, notifications, exact, ::enableNotifications, ::enableExact)
+                Tracker(store, notifications, appointmentNotifications, exact, appointmentProfile,
+                    { appointmentProfile = null }, ::enableNotifications, ::enableAppointmentNotifications, ::enableExact)
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        readAppointmentLink(intent)
+    }
+
+    private fun readAppointmentLink(intent: Intent) {
+        if (intent.hasExtra(APPOINTMENT_PROFILE)) {
+            appointmentProfile = intent.getLongExtra(APPOINTMENT_PROFILE, 0L)
+            intent.removeExtra(APPOINTMENT_PROFILE)
         }
     }
 
@@ -83,6 +100,7 @@ class MainActivity : ComponentActivity() {
 
     private fun refresh() {
         notifications = Reminders.enabled(this)
+        appointmentNotifications = Reminders.appointmentsEnabled(this)
         exact = Reminders.exact(this)
         lifecycleScope.launch { store.refresh() }
     }
@@ -104,13 +122,24 @@ class MainActivity : ComponentActivity() {
             startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$packageName")))
         }
     }
+
+    private fun enableAppointmentNotifications() {
+        if (!Reminders.prepare(this).areNotificationsEnabled()) {
+            enableNotifications()
+        } else {
+            startActivity(Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                .putExtra(Settings.EXTRA_CHANNEL_ID, APPOINTMENT_CHANNEL))
+        }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Tracker(
-    store: DoseStore, notifications: Boolean, exact: Boolean,
-    enableNotifications: () -> Unit, enableExact: () -> Unit
+    store: DoseStore, notifications: Boolean, appointmentNotifications: Boolean, exact: Boolean,
+    appointmentProfile: Long?, consumeAppointmentLink: () -> Unit,
+    enableNotifications: () -> Unit, enableAppointmentNotifications: () -> Unit, enableExact: () -> Unit
 ) {
     val context = LocalContext.current
     var tab by rememberSaveable { mutableIntStateOf(0) }
@@ -120,6 +149,8 @@ private fun Tracker(
     var showProfiles by remember { mutableStateOf(false) }
     var addingProfile by rememberSaveable { mutableStateOf(false) }
     var editorId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var appointmentEditorId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var shareAppointmentId by rememberSaveable { mutableStateOf<Long?>(null) }
     var correction by remember { mutableStateOf<Dose?>(null) }
     var boxPlanId by rememberSaveable { mutableStateOf<Long?>(null) }
     var stockCorrectionId by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -130,6 +161,8 @@ private fun Tracker(
     val today = Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault()).toLocalDate().toEpochDay()
     val family by remember { store.dao.observeProfiles() }.collectAsState(emptyList())
     val profiles = listOf(FamilyProfile(name = "Ben")) + family
+    val allAppointments by remember { store.dao.observeAppointments() }.collectAsState(emptyList())
+    val appointments = remember(allAppointments, profileId) { allAppointments.filter { it.profileId == profileId } }
     val allPlans by remember { store.dao.observePlans() }.collectAsState(emptyList())
     val plans = remember(allPlans, profileId) { allPlans.filter { it.profileId == profileId } }
     val usageNotes = remember(plans) { plans.associate { it.id to it.usageNote } }
@@ -140,6 +173,16 @@ private fun Tracker(
         allDoses.filter { it.planId in visibleIds }
     }
     val scope = rememberCoroutineScope()
+    LaunchedEffect(appointmentProfile) {
+        if (appointmentProfile != null) {
+            editorId = null
+            appointmentEditorId = null
+            shareAppointmentId = null
+            profileId = appointmentProfile
+            tab = 3
+            consumeAppointmentLink()
+        }
+    }
     LaunchedEffect(Unit) {
         while (true) {
             val previous = now
@@ -156,7 +199,7 @@ private fun Tracker(
         contentWindowInsets = WindowInsets.safeDrawing,
         bottomBar = {
             NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                listOf("Bugün" to "◷", "İlaçlar" to "+", "Geçmiş" to "✓").forEachIndexed { index, item ->
+                listOf("Bugün" to "◷", "İlaçlar" to "+", "Geçmiş" to "✓", "Randevular" to "▦").forEachIndexed { index, item ->
                     NavigationBarItem(selected = tab == index, onClick = { tab = index },
                         icon = { Text(item.second, style = MaterialTheme.typography.titleLarge) },
                         label = { Text(item.first) })
@@ -178,7 +221,7 @@ private fun Tracker(
                                 profileId = profile.id
                                 showProfiles = false
                                 showingArchive = false
-                                tab = 1
+                                if (tab != 3) tab = 1
                             })
                         }
                         DropdownMenuItem(text = { Text("Aile bireyi ekle") }, onClick = {
@@ -187,7 +230,7 @@ private fun Tracker(
                         })
                     }
                 }
-                Text(if (tab == 1 && showingArchive) "Arşiv" else listOf("Bugün", "İlaçlarım", "Geçmiş")[tab],
+                Text(if (tab == 1 && showingArchive) "Arşiv" else listOf("Bugün", "İlaçlarım", "Geçmiş", "Randevular")[tab],
                     style = MaterialTheme.typography.headlineSmall)
                 if (tab == 0) Text(LocalDate.ofEpochDay(today).format(headerFormat),
                     style = MaterialTheme.typography.bodySmall)
@@ -397,7 +440,7 @@ private fun Tracker(
                         }
                     }
                 }
-                else -> {
+                2 -> {
                     val history = doses.filter { it.state != PENDING }
                     if (history.isEmpty()) item { EmptyCard("Henüz tamamlanmış doz kaydı yok.") }
                     items(history, key = { it.id }) { dose ->
@@ -406,6 +449,12 @@ private fun Tracker(
                         }
                     }
                 }
+                3 -> appointmentItems(
+                    appointments, now, appointmentNotifications, exact,
+                    add = { appointmentEditorId = 0L }, edit = { appointmentEditorId = it.id },
+                    share = { shareAppointmentId = it.id },
+                    enableNotifications = enableAppointmentNotifications, enableExact = enableExact
+                )
             }
         }
     }
@@ -420,11 +469,24 @@ private fun Tracker(
                         addingProfile = false
                         scope.launch {
                             profileId = store.addProfile(cleanName)
-                            tab = 1
+                            if (tab != 3) tab = 1
                         }
                     }) { Text("Profili ekle") }
             },
             dismissButton = { TextButton(onClick = { addingProfile = false }) { Text("Vazgeç") } })
+    }
+    val editingAppointment = appointments.firstOrNull { it.id == appointmentEditorId }
+    val owner = profiles.firstOrNull { it.id == profileId }
+    appointments.firstOrNull { it.id == shareAppointmentId }?.let { appointment ->
+        AppointmentShareDialog(appointment, owner?.name) { shareAppointmentId = null }
+    }
+    if (owner != null && (appointmentEditorId == 0L || editingAppointment != null)) {
+        AppointmentEditor(editingAppointment, owner, close = { appointmentEditorId = null }) { appointment ->
+            if (appointmentEditorId != null) {
+                appointmentEditorId = null
+                scope.launch { store.saveAppointment(appointment) }
+            }
+        }
     }
     val editing = plans.firstOrNull { it.id == editorId }
     if (editorId == 0L || editing != null) {
