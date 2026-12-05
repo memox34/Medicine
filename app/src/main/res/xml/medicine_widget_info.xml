@@ -1,0 +1,11 @@
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:minWidth="210dp" android:minHeight="160dp"
+    android:minResizeWidth="140dp" android:minResizeHeight="105dp"
+    android:targetCellWidth="3" android:targetCellHeight="3"
+    android:initialLayout="@layout/medicine_widget"
+    android:previewLayout="@layout/medicine_widget"
+    android:configure="com.medicine.takip.WidgetConfigurationActivity"
+    android:updatePeriodMillis="1800000"
+    android:resizeMode="horizontal|vertical"
+    android:widgetFeatures="reconfigurable"
+    android:widgetCategory="home_screen" />
