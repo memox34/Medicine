@@ -14,6 +14,13 @@ import java.time.*
 @Entity
 data class FamilyProfile(@PrimaryKey(autoGenerate = true) val id: Long = 0, val name: String)
 
+internal const val DEFAULT_PROFILE_NAME = "Ben"
+
+internal fun List<FamilyProfile>.withPersonalProfile(): List<FamilyProfile> {
+    val personal = firstOrNull { it.id == 0L } ?: FamilyProfile(name = DEFAULT_PROFILE_NAME)
+    return listOf(personal) + filter { it.id != 0L }
+}
+
 @Entity
 data class Plan(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -99,6 +106,17 @@ private const val STOCK_BALANCES = """
 
 @Dao
 interface DoseDao {
+    @Query("""
+        SELECT Dose.*, Plan.usageNote FROM Dose JOIN Plan ON Dose.planId = Plan.id
+        WHERE Plan.profileId = :profileId AND Plan.archived = 0 AND Dose.state = 'pending'
+        AND (Dose.day = :day OR (Dose.day < :day AND Dose.snooze IS NOT NULL))
+    """)
+    suspend fun widgetDoses(profileId: Long, day: Long): List<WidgetDose>
+    @Query("""
+        SELECT * FROM Appointment WHERE profileId = :profileId AND status = 'scheduled' AND day >= :day
+        ORDER BY day, minute, id
+    """)
+    suspend fun widgetAppointments(profileId: Long, day: Long): List<Appointment>
     @Query("SELECT * FROM Appointment ORDER BY day, minute, id")
     fun observeAppointments(): Flow<List<Appointment>>
     @Query("SELECT * FROM Appointment WHERE status = 'scheduled' AND reminderMask != sentMask")
@@ -109,6 +127,8 @@ interface DoseDao {
     @Query("SELECT * FROM FamilyProfile ORDER BY name COLLATE NOCASE") fun observeProfiles(): Flow<List<FamilyProfile>>
     @Query("SELECT * FROM FamilyProfile WHERE id = :id") suspend fun profile(id: Long): FamilyProfile?
     @Insert suspend fun insertProfile(profile: FamilyProfile): Long
+    @Query("INSERT OR REPLACE INTO FamilyProfile (id, name) VALUES (:id, :name)")
+    suspend fun setProfileName(id: Long, name: String)
     @Query("SELECT * FROM Plan ORDER BY name COLLATE NOCASE") fun observePlans(): Flow<List<Plan>>
     @Query(STOCK_BALANCES)
     fun observeStock(): Flow<List<StockBalance>>
@@ -150,6 +170,13 @@ class DoseStore private constructor(private val context: Context) {
     private val lock = Mutex()
 
     suspend fun addProfile(name: String): Long = dao.insertProfile(FamilyProfile(name = name.trim()))
+
+    suspend fun renameProfile(id: Long, name: String) = lock.withLock {
+        val updated = name.trim()
+        if (updated.isEmpty() || (id != 0L && dao.profile(id) == null)) return@withLock
+        dao.setProfileName(id, updated)
+        MedicineWidget.updateAll(context, dao, System.currentTimeMillis(), ZoneId.systemDefault())
+    }
 
     suspend fun saveAppointment(appointment: Appointment) = lock.withLock {
         val previous = dao.appointment(appointment.id)
@@ -352,7 +379,7 @@ class DoseStore private constructor(private val context: Context) {
             if (dose.notified || !dose.hasFixedTime) continue
             val reminder = dose.reminder(zone)
             if (reminder <= now) {
-                val profileName = dao.plan(dose.planId)?.profileId?.takeIf { it != 0L }?.let { dao.profile(it)?.name }
+                val profileName = dao.plan(dose.planId)?.profileId?.let { dao.profile(it)?.name }
                 if (Reminders.show(context, dose, profileName)) dao.updateDose(dose.copy(notified = true))
             } else {
                 next = minOf(next, reminder)
@@ -368,13 +395,14 @@ class DoseStore private constructor(private val context: Context) {
                 if (reminder <= now) due = due or flag else next = minOf(next, reminder)
             }
             if (due != 0) {
-                val owner = dao.profile(appointment.profileId)?.name ?: "Ben"
+                val owner = dao.profile(appointment.profileId)?.name ?: DEFAULT_PROFILE_NAME
                 if (Reminders.showAppointment(context, appointment, owner)) {
                     dao.updateAppointment(appointment.copy(sentMask = appointment.sentMask or due))
                 }
             }
         }
         Reminders.schedule(context, next)
+        MedicineWidget.updateAll(context, dao, now, zone)
     }
 
     companion object {

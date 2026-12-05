@@ -33,6 +33,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.delay
@@ -52,6 +53,12 @@ private val weekdays = listOf("Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz")
 private const val ALL_DAYS = 0b1111111
 private const val PDF_TYPE = "application/pdf"
 private val reportPeriods = listOf(6 to "6 ay", 12 to "1 yıl", 24 to "2 yıl")
+private val navigationItems = listOf(
+    "Bugün" to R.drawable.ic_nav_today,
+    "İlaçlar" to R.drawable.ic_nav_medicines,
+    "Geçmiş" to R.drawable.ic_nav_history,
+    "Randevu" to R.drawable.ic_nav_calendar
+)
 private fun timeLabel(minute: Int) = if (minute < 0) "Saat bağımsız · ${-minute}. kullanım"
     else LocalTime.of(minute / 60, minute % 60).format(clockFormat)
 private fun dateLabel(day: Long) = LocalDate.ofEpochDay(day).format(calendarFormat)
@@ -60,7 +67,7 @@ class MainActivity : ComponentActivity() {
     private val store by lazy { DoseStore.get(this) }
     private var notifications by mutableStateOf(false)
     private var appointmentNotifications by mutableStateOf(false)
-    private var appointmentProfile by mutableStateOf<Long?>(null)
+    private var shortcut by mutableStateOf<Pair<Long, Int>?>(null)
     private var exact by mutableStateOf(false)
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         refresh()
@@ -68,14 +75,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        readAppointmentLink(intent)
+        readShortcut(intent)
         setContent {
             MaterialTheme(colorScheme = lightColorScheme(
                 primary = teal, background = Color(0xFFF3F7F5), surface = Color.White,
                 secondaryContainer = Color(0xFFD9EEE5), onSecondaryContainer = Color(0xFF12493D)
             )) {
-                Tracker(store, notifications, appointmentNotifications, exact, appointmentProfile,
-                    { appointmentProfile = null }, ::enableNotifications, ::enableAppointmentNotifications, ::enableExact)
+                Tracker(store, notifications, appointmentNotifications, exact, shortcut,
+                    { shortcut = null }, ::enableNotifications, ::enableAppointmentNotifications, ::enableExact)
             }
         }
     }
@@ -83,13 +90,16 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        readAppointmentLink(intent)
+        readShortcut(intent)
     }
 
-    private fun readAppointmentLink(intent: Intent) {
-        if (intent.hasExtra(APPOINTMENT_PROFILE)) {
-            appointmentProfile = intent.getLongExtra(APPOINTMENT_PROFILE, 0L)
-            intent.removeExtra(APPOINTMENT_PROFILE)
+    private fun readShortcut(intent: Intent) {
+        for ((key, tab) in listOf(APPOINTMENT_PROFILE to 3, WIDGET_DOSE_PROFILE to 0)) {
+            if (intent.hasExtra(key)) {
+                shortcut = intent.getLongExtra(key, 0L) to tab
+                intent.removeExtra(key)
+                return
+            }
         }
     }
 
@@ -138,7 +148,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun Tracker(
     store: DoseStore, notifications: Boolean, appointmentNotifications: Boolean, exact: Boolean,
-    appointmentProfile: Long?, consumeAppointmentLink: () -> Unit,
+    shortcut: Pair<Long, Int>?, consumeShortcut: () -> Unit,
     enableNotifications: () -> Unit, enableAppointmentNotifications: () -> Unit, enableExact: () -> Unit
 ) {
     val context = LocalContext.current
@@ -147,7 +157,7 @@ private fun Tracker(
     var showFamilyAlerts by rememberSaveable { mutableStateOf(false) }
     var profileId by rememberSaveable { mutableLongStateOf(0L) }
     var showProfiles by remember { mutableStateOf(false) }
-    var addingProfile by rememberSaveable { mutableStateOf(false) }
+    var profileNameEditorId by rememberSaveable { mutableStateOf<Long?>(null) }
     var editorId by rememberSaveable { mutableStateOf<Long?>(null) }
     var appointmentEditorId by rememberSaveable { mutableStateOf<Long?>(null) }
     var shareAppointmentId by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -159,8 +169,8 @@ private fun Tracker(
     var pdfError by rememberSaveable { mutableStateOf<String?>(null) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val today = Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault()).toLocalDate().toEpochDay()
-    val family by remember { store.dao.observeProfiles() }.collectAsState(emptyList())
-    val profiles = listOf(FamilyProfile(name = "Ben")) + family
+    val savedProfiles by remember { store.dao.observeProfiles() }.collectAsState(emptyList())
+    val profiles = remember(savedProfiles) { savedProfiles.withPersonalProfile() }
     val allAppointments by remember { store.dao.observeAppointments() }.collectAsState(emptyList())
     val appointments = remember(allAppointments, profileId) { allAppointments.filter { it.profileId == profileId } }
     val allPlans by remember { store.dao.observePlans() }.collectAsState(emptyList())
@@ -173,14 +183,14 @@ private fun Tracker(
         allDoses.filter { it.planId in visibleIds }
     }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(appointmentProfile) {
-        if (appointmentProfile != null) {
+    LaunchedEffect(shortcut) {
+        if (shortcut != null) {
             editorId = null
             appointmentEditorId = null
             shareAppointmentId = null
-            profileId = appointmentProfile
-            tab = 3
-            consumeAppointmentLink()
+            profileId = shortcut.first
+            tab = shortcut.second
+            consumeShortcut()
         }
     }
     LaunchedEffect(Unit) {
@@ -199,10 +209,10 @@ private fun Tracker(
         contentWindowInsets = WindowInsets.safeDrawing,
         bottomBar = {
             NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                listOf("Bugün" to "◷", "İlaçlar" to "+", "Geçmiş" to "✓", "Randevular" to "▦").forEachIndexed { index, item ->
+                navigationItems.forEachIndexed { index, (label, icon) ->
                     NavigationBarItem(selected = tab == index, onClick = { tab = index },
-                        icon = { Text(item.second, style = MaterialTheme.typography.titleLarge) },
-                        label = { Text(item.first) })
+                        icon = { Icon(painterResource(icon), contentDescription = null, modifier = Modifier.size(24.dp)) },
+                        label = { Text(label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) })
                 }
             }
         }
@@ -226,7 +236,11 @@ private fun Tracker(
                         }
                         DropdownMenuItem(text = { Text("Aile bireyi ekle") }, onClick = {
                             showProfiles = false
-                            addingProfile = true
+                            profileNameEditorId = -1L
+                        })
+                        DropdownMenuItem(text = { Text("Profil adını düzenle") }, onClick = {
+                            showProfiles = false
+                            profileNameEditorId = profileId
                         })
                     }
                 }
@@ -291,7 +305,7 @@ private fun Tracker(
                         it.state == PENDING && it.day <= today + 1 && now < it.expires(zone)
                     }.groupBy { it.planId }
                     val balances = stock.associate { it.planId to it.balance }
-                    if (family.isNotEmpty() && !showingArchive) item {
+                    if (profiles.size > 1 && !showingArchive) item {
                         val pendingAcrossProfiles = allDoses.filter {
                             it.state == PENDING && it.day <= today + 1 && now < it.expires(zone)
                         }.groupBy { it.planId }
@@ -458,22 +472,29 @@ private fun Tracker(
             }
         }
     }
-    if (addingProfile) {
-        var name by rememberSaveable { mutableStateOf("") }
+    profileNameEditorId?.let { id ->
+        val creating = id == -1L
+        val currentProfile = profiles.firstOrNull { it.id == id }
+        var name by rememberSaveable(id) { mutableStateOf(currentProfile?.name.orEmpty()) }
         val cleanName = name.trim()
-        AlertDialog(onDismissRequest = { addingProfile = false }, title = { Text("Aile bireyi ekle") },
+        AlertDialog(onDismissRequest = { profileNameEditorId = null },
+            title = { Text(if (creating) "Aile bireyi ekle" else "Profil adını düzenle") },
             text = { OutlinedTextField(name, { name = it }, label = { Text("Profil adı") }, singleLine = true) },
             confirmButton = {
-                TextButton(enabled = cleanName.isNotEmpty() && profiles.none { it.name.equals(cleanName, true) },
+                TextButton(enabled = cleanName.isNotEmpty() && profiles.none {
+                        it.id != id && it.name.equals(cleanName, ignoreCase = true)
+                    },
                     onClick = {
-                        addingProfile = false
+                        profileNameEditorId = null
                         scope.launch {
-                            profileId = store.addProfile(cleanName)
-                            if (tab != 3) tab = 1
+                            if (creating) {
+                                profileId = store.addProfile(cleanName)
+                                if (tab != 3) tab = 1
+                            } else store.renameProfile(id, cleanName)
                         }
-                    }) { Text("Profili ekle") }
+                    }) { Text(if (creating) "Profili ekle" else "Kaydet") }
             },
-            dismissButton = { TextButton(onClick = { addingProfile = false }) { Text("Vazgeç") } })
+            dismissButton = { TextButton(onClick = { profileNameEditorId = null }) { Text("Vazgeç") } })
     }
     val editingAppointment = appointments.firstOrNull { it.id == appointmentEditorId }
     val owner = profiles.firstOrNull { it.id == profileId }
