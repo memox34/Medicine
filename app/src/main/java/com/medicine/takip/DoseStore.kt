@@ -138,6 +138,10 @@ interface DoseDao {
     fun observeDoses(day: Long): Flow<List<Dose>>
     @Query("SELECT * FROM Plan WHERE active = 1 AND manualTracking = 0 AND archived = 0")
     suspend fun activePlans(): List<Plan>
+    @Query("SELECT * FROM Plan WHERE active = 1 AND archived = 0")
+    suspend fun alertPlans(): List<Plan>
+    @Query(STOCK_BALANCES)
+    suspend fun stockBalances(): List<StockBalance>
     @Query("SELECT * FROM Dose WHERE state = 'pending'") suspend fun pending(): List<Dose>
     @Query("SELECT * FROM Dose WHERE id = :id") suspend fun dose(id: Long): Dose?
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insertDoses(doses: List<Dose>)
@@ -314,32 +318,56 @@ class DoseStore private constructor(private val context: Context) {
         }
     }
 
-    suspend fun act(id: Long, revision: Int, action: String, correction: Boolean = false) = lock.withLock {
+    suspend fun act(id: Long, revision: Int, action: String, correction: Boolean = false): Dose? = lock.withLock {
         val now = System.currentTimeMillis()
         val zone = ZoneId.systemDefault()
         val dose = dao.dose(id)
-        if (dose != null && dose.revision == revision &&
+        val before = if (dose != null && dose.revision == revision &&
             ((dose.state == PENDING && now >= dose.scheduled(zone) && now < dose.expires(zone)) ||
                 (correction && dose.state != PENDING && action != SNOOZE))) {
             val updated = when (action) {
                 TAKEN, SKIPPED -> dose.copy(state = action, snooze = null, recordedAt = now)
                 SNOOZE -> if (dose.hasFixedTime) {
                     dose.copy(snooze = now + 15 * 60 * 1000, notified = false)
-                } else return@withLock
+                } else return@withLock null
                 UNDO -> if (correction) {
                     val plan = dao.plan(dose.planId)
                     val canReopen = now < dose.expires(zone) && plan != null && !plan.manualTracking && !plan.archived
                     dose.copy(state = if (canReopen) PENDING else MISSED, recordedAt = null)
-                } else return@withLock
-                else -> return@withLock
+                } else return@withLock null
+                else -> return@withLock null
             }
             dao.updateDose(updated.copy(revision = dose.revision + 1))
             Reminders.dismiss(context, id)
-        }
+            dose
+        } else null
         reconcile(now, zone)
+        before
+    }
+
+    suspend fun undoRecentDose(previous: Dose) = lock.withLock {
+        val current = dao.dose(previous.id) ?: return@withLock
+        val plan = dao.plan(current.planId) ?: return@withLock
+        if (previous.state != PENDING || (current.state != TAKEN && current.state != SKIPPED) ||
+            current.revision != previous.revision + 1 || plan.archived || plan.manualTracking) {
+            return@withLock
+        }
+        dao.updateDose(current.copy(state = PENDING, snooze = previous.snooze,
+            recordedAt = previous.recordedAt, notified = previous.notified, revision = current.revision + 1))
+        reconcile(System.currentTimeMillis(), ZoneId.systemDefault())
     }
 
     suspend fun refresh() = lock.withLock {
+        reconcile(System.currentTimeMillis(), ZoneId.systemDefault())
+    }
+
+    suspend fun exportBackup(uri: Uri) = lock.withLock { LocalBackup.write(context, db, uri) }
+
+    suspend fun restoreBackup(uri: Uri) = lock.withLock {
+        LocalBackup.restore(context, db, uri)
+        context.getSystemService(android.app.NotificationManager::class.java).cancelAll()
+        context.getSharedPreferences(FOLLOW_UP_PREFS, Context.MODE_PRIVATE).edit().clear().apply()
+        MedicineWidget.resetProfiles(context)
         reconcile(System.currentTimeMillis(), ZoneId.systemDefault())
     }
 
@@ -402,6 +430,7 @@ class DoseStore private constructor(private val context: Context) {
             }
         }
         Reminders.schedule(context, next)
+        FollowUpAlerts.check(context, dao, now, zone)
         MedicineWidget.updateAll(context, dao, now, zone)
     }
 

@@ -45,7 +45,6 @@ import java.time.*
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-private val teal = Color(0xFF156754)
 private val calendarFormat = DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.forLanguageTag("tr"))
 private val headerFormat = DateTimeFormatter.ofPattern("d MMMM, EEEE", Locale.forLanguageTag("tr"))
 private val clockFormat = DateTimeFormatter.ofPattern("HH:mm")
@@ -77,10 +76,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         readShortcut(intent)
         setContent {
-            MaterialTheme(colorScheme = lightColorScheme(
-                primary = teal, background = Color(0xFFF3F7F5), surface = Color.White,
-                secondaryContainer = Color(0xFFD9EEE5), onSecondaryContainer = Color(0xFF12493D)
-            )) {
+            MedicineTheme {
                 Tracker(store, notifications, appointmentNotifications, exact, shortcut,
                     { shortcut = null }, ::enableNotifications, ::enableAppointmentNotifications, ::enableExact)
             }
@@ -183,6 +179,24 @@ private fun Tracker(
         allDoses.filter { it.planId in visibleIds }
     }
     val scope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
+    val zone = ZoneId.systemDefault()
+    val todayDoses = remember(doses, today, zone) {
+        doses.filter { it.day == today || (it.state == PENDING && it.snooze != null && it.day < today) }
+            .sortedWith(compareBy<Dose> { it.state != PENDING }
+                .thenBy { if (it.hasFixedTime) it.reminder(zone) else it.expires(zone) }
+                .thenByDescending { if (it.hasFixedTime) 0 else it.minute })
+    }
+
+    fun recordDose(dose: Dose, action: String) {
+        scope.launch {
+            val previous = store.act(dose.id, dose.revision, action) ?: return@launch
+            snackbar.currentSnackbarData?.dismiss()
+            val message = if (action == TAKEN) "${dose.name} alındı" else "${dose.name} atlandı"
+            if (snackbar.showSnackbar(message, actionLabel = "Geri al", duration = SnackbarDuration.Long) ==
+                SnackbarResult.ActionPerformed) store.undoRecentDose(previous)
+        }
+    }
     LaunchedEffect(shortcut) {
         if (shortcut != null) {
             editorId = null
@@ -207,6 +221,7 @@ private fun Tracker(
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets.safeDrawing,
+        snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
             NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                 navigationItems.forEachIndexed { index, (label, icon) ->
@@ -221,33 +236,59 @@ private fun Tracker(
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)) {
             item {
-                Box {
-                    TextButton(onClick = { showProfiles = true }) {
-                        Text("Profil · ${profiles.firstOrNull { it.id == profileId }?.name.orEmpty()} ▾")
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (tab == 1 && showingArchive) "Arşiv" else listOf("Bugün", "İlaçlarım", "Geçmiş", "Randevular")[tab],
+                        modifier = Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+                    if (tab == 3) {
+                        TextButton(onClick = { appointmentEditorId = 0L },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+                            Text("+ Ekle", maxLines = 1)
+                        }
                     }
-                    DropdownMenu(expanded = showProfiles, onDismissRequest = { showProfiles = false }) {
-                        profiles.forEach { profile ->
-                            DropdownMenuItem(text = { Text(profile.name) }, onClick = {
-                                profileId = profile.id
+                    Box {
+                        val activeName = profiles.firstOrNull { it.id == profileId }?.name
+                        TextButton(onClick = { showProfiles = true },
+                            contentPadding = PaddingValues(horizontal = 6.dp)) {
+                            Icon(painterResource(R.drawable.ic_profile), contentDescription = "Profil",
+                                modifier = Modifier.size(20.dp))
+                            if (activeName != null) {
+                                Spacer(Modifier.width(4.dp))
+                                Text(activeName, Modifier.widthIn(max = 112.dp), maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        DropdownMenu(expanded = showProfiles, onDismissRequest = { showProfiles = false }) {
+                            profiles.forEach { profile ->
+                                DropdownMenuItem(text = { Text(profile.name) },
+                                    leadingIcon = { RadioButton(selected = profile.id == profileId, onClick = null) },
+                                    onClick = {
+                                        profileId = profile.id
+                                        showProfiles = false
+                                        showingArchive = false
+                                        if (tab != 3) tab = 1
+                                    })
+                            }
+                            DropdownMenuItem(text = { Text("Aile bireyi ekle") }, onClick = {
                                 showProfiles = false
-                                showingArchive = false
-                                if (tab != 3) tab = 1
+                                profileNameEditorId = -1L
+                            })
+                            DropdownMenuItem(text = { Text("Profil adını düzenle") }, onClick = {
+                                showProfiles = false
+                                profileNameEditorId = profileId
                             })
                         }
-                        DropdownMenuItem(text = { Text("Aile bireyi ekle") }, onClick = {
-                            showProfiles = false
-                            profileNameEditorId = -1L
-                        })
-                        DropdownMenuItem(text = { Text("Profil adını düzenle") }, onClick = {
-                            showProfiles = false
-                            profileNameEditorId = profileId
-                        })
                     }
                 }
-                Text(if (tab == 1 && showingArchive) "Arşiv" else listOf("Bugün", "İlaçlarım", "Geçmiş", "Randevular")[tab],
-                    style = MaterialTheme.typography.headlineSmall)
-                if (tab == 0) Text(LocalDate.ofEpochDay(today).format(headerFormat),
-                    style = MaterialTheme.typography.bodySmall)
+                if (tab == 0) {
+                    val pendingCount = todayDoses.count { it.state == PENDING && now < it.expires(zone) }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text(LocalDate.ofEpochDay(today).format(headerFormat), Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodySmall)
+                        Text(if (pendingCount == 0) "Bekleyen doz yok" else "$pendingCount doz bekliyor",
+                            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
             }
             when (tab) {
                 0 -> {
@@ -265,23 +306,32 @@ private fun Tracker(
                             }
                         }
                     }
-                    val zone = ZoneId.systemDefault()
-                    val upcoming = doses.filter {
-                        it.day == today || (it.state == PENDING && it.snooze != null && it.day < today)
-                    }.sortedWith(compareBy({ it.day }, { if (it.hasFixedTime) it.minute else 1440 - it.minute }))
-                    if (upcoming.isEmpty()) item {
+                    if (todayDoses.isEmpty()) item {
                         EmptyCard("Bugün için planlanmış doz yok.")
                         TextButton(onClick = { editorId = 0L }) { Text("İlaç ekle") }
                     }
-                    items(upcoming, key = { it.id }) { dose ->
-                        DoseCard(dose, showDate = dose.day != today, usageNote = usageNotes[dose.planId]) {
-                            if (dose.state == PENDING && now >= dose.scheduled(zone) && now < dose.expires(zone)) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    TextButton(onClick = { scope.launch { store.act(dose.id, dose.revision, TAKEN) } }) { Text("Aldım") }
-                                    if (dose.hasFixedTime) {
-                                        TextButton(onClick = { scope.launch { store.act(dose.id, dose.revision, SNOOZE) } }) { Text("15 dk ertele") }
+                    items(todayDoses, key = { it.id }) { dose ->
+                        if (dose.state == TAKEN) {
+                            OutlinedCard(Modifier.fillMaxWidth()) {
+                                Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically) {
+                                    Text(dose.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("Alındı", style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary, maxLines = 1)
+                                }
+                            }
+                        } else {
+                            DoseCard(dose, showDate = dose.day != today, usageNote = usageNotes[dose.planId]) {
+                                if (dose.state == PENDING && now >= dose.scheduled(zone) && now < dose.expires(zone)) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        TextButton(onClick = { recordDose(dose, TAKEN) }) { Text("Aldım") }
+                                        if (dose.hasFixedTime) {
+                                            TextButton(onClick = { scope.launch { store.act(dose.id, dose.revision, SNOOZE) } }) { Text("15 dk ertele") }
+                                        }
+                                        TextButton(onClick = { recordDose(dose, SKIPPED) }) { Text("Atla") }
                                     }
-                                    TextButton(onClick = { scope.launch { store.act(dose.id, dose.revision, SKIPPED) } }) { Text("Atla") }
                                 }
                             }
                         }
@@ -300,7 +350,6 @@ private fun Tracker(
                     if (visiblePlans.isEmpty()) item {
                         EmptyCard(if (showingArchive) "Arşivde ilaç yok." else "Henüz ilaç programı eklenmedi.")
                     }
-                    val zone = ZoneId.systemDefault()
                     val pendingByPlan = doses.filter {
                         it.state == PENDING && it.day <= today + 1 && now < it.expires(zone)
                     }.groupBy { it.planId }
@@ -309,15 +358,16 @@ private fun Tracker(
                         val pendingAcrossProfiles = allDoses.filter {
                             it.state == PENDING && it.day <= today + 1 && now < it.expires(zone)
                         }.groupBy { it.planId }
+                        fun dayStart(day: Long) = LocalDate.ofEpochDay(day).atStartOfDay(zone).toInstant().toEpochMilli()
                         val alerts = buildList {
                             for (plan in allPlans) {
                                 if (plan.archived) continue
                                 val owner = profiles.firstOrNull { it.id == plan.profileId }?.name ?: continue
                                 val reportDay = plan.reportEnd()?.toEpochDay()
                                 if (reportDay != null && reportDay <= today + 30) {
-                                    val status = if (reportDay < today) "rapor süresi doldu"
+                                    val status = if (reportDay < today) "rapor süresi doldu (${dateLabel(reportDay)})"
                                         else "rapor bitişi ${dateLabel(reportDay)}"
-                                    add("$owner · ${plan.name} · $status")
+                                    add(dayStart(reportDay) to "$owner · ${plan.name} · $status")
                                 }
                                 val balance = balances[plan.id] ?: continue
                                 val shortage = forecastStock(plan, balance, pendingAcrossProfiles[plan.id].orEmpty(),
@@ -325,10 +375,18 @@ private fun Tracker(
                                 if (balance <= 0 || shortage != null && shortage.day <= today + 7) {
                                     val status = if (balance <= 0) "stok yok"
                                         else "tahmini ilk yetersiz gün ${dateLabel(checkNotNull(shortage).day)}"
-                                    add("$owner · ${plan.name} · $status")
+                                    val day = if (balance <= 0) today else checkNotNull(shortage).day
+                                    add(dayStart(day) to "$owner · ${plan.name} · $status")
                                 }
                             }
-                        }
+                            for (appointment in allAppointments) {
+                                val owner = profiles.firstOrNull { it.id == appointment.profileId }?.name ?: continue
+                                val time = appointment.startsAt(zone)
+                                if (appointment.status == APPOINTMENT_SCHEDULED && time >= now && appointment.day <= today + 30) {
+                                    add(time to "$owner · Randevu · ${appointment.label()} · ${appointment.hospital}")
+                                }
+                            }
+                        }.sortedBy { it.first }
                         if (alerts.isNotEmpty()) OutlinedCard(Modifier.fillMaxWidth()) {
                             Column {
                                 Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
@@ -342,7 +400,7 @@ private fun Tracker(
                                 if (showFamilyAlerts) {
                                     Column(Modifier.padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
                                         verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                        alerts.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+                                        alerts.forEach { (_, label) -> Text(label, style = MaterialTheme.typography.bodySmall) }
                                     }
                                 }
                             }
@@ -395,10 +453,11 @@ private fun Tracker(
                                     Text(dateLabel(plan.start) + (plan.end?.let { " – " + dateLabel(it) } ?: " itibarıyla"),
                                         style = MaterialTheme.typography.bodySmall)
                                 }
-                                if (!plan.active && !plan.archived) Text("Duraklatıldı", color = teal,
+                                if (!plan.active && !plan.archived) Text("Duraklatıldı", color = MaterialTheme.colorScheme.primary,
                                     style = MaterialTheme.typography.labelSmall)
                                 if (!plan.archived && plan.end?.let { it < today } == true) {
-                                    Text("Kullanım süresi bitti", color = teal, style = MaterialTheme.typography.labelSmall)
+                                    Text("Kullanım süresi bitti", color = MaterialTheme.colorScheme.primary,
+                                        style = MaterialTheme.typography.labelSmall)
                                 }
                                 plan.reportEnd()?.let { end ->
                                     val remaining = end.toEpochDay() - today
@@ -409,7 +468,7 @@ private fun Tracker(
                                         else -> "Raporlu"
                                     }
                                     Text("$status · ${end.format(calendarFormat)}",
-                                        color = if (remaining <= 30) MaterialTheme.colorScheme.error else teal,
+                                        color = if (remaining <= 30) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                                         style = MaterialTheme.typography.bodySmall)
                                     if (expanded) plan.reportPdfUri?.let { uri ->
                                         TextButton(onClick = {
@@ -427,7 +486,7 @@ private fun Tracker(
                                     val balanceLabel = if (plan.manualTracking) "Son kayıtlı miktar" else "Kalan"
                                     Text("$balanceLabel · ${quantityLabel(balance.coerceAtLeast(0))} $unit" +
                                         if (balance < 0) " · Açık ${quantityLabel(-balance)} $unit" else "",
-                                        color = teal, style = MaterialTheme.typography.bodySmall)
+                                        color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
                                     if (expanded) {
                                         if (plan.manualTracking) plan.stockCheckedAt?.let {
                                             val day = Instant.ofEpochMilli(it).atZone(zone).toLocalDate().toEpochDay()
@@ -465,7 +524,7 @@ private fun Tracker(
                 }
                 3 -> appointmentItems(
                     appointments, now, appointmentNotifications, exact,
-                    add = { appointmentEditorId = 0L }, edit = { appointmentEditorId = it.id },
+                    edit = { appointmentEditorId = it.id },
                     share = { shareAppointmentId = it.id },
                     enableNotifications = enableAppointmentNotifications, enableExact = enableExact
                 )
@@ -628,7 +687,7 @@ private fun DoseCard(dose: Dose, showDate: Boolean, usageNote: String? = null, a
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(dose.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                Text(status, style = MaterialTheme.typography.labelSmall, color = teal)
+                Text(status, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
             }
             Text("$date${timeLabel(dose.minute)} · ${dose.amount}" +
                 (dose.recordedAt?.let { " · Kayıt ${localTimeLabel(it)}" } ?: ""),

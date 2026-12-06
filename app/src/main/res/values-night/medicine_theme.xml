@@ -1,0 +1,15 @@
+<resources>
+    <color name="medicine_primary">#85D9C0</color>
+    <color name="medicine_background">#101A17</color>
+    <color name="widget_background_color">#1D302A</color>
+    <color name="widget_heading_color">#D4F1E6</color>
+    <color name="widget_text_color">#D3E4DD</color>
+    <style name="MedicineWindow" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/medicine_background</item>
+        <item name="android:statusBarColor">@color/medicine_background</item>
+        <item name="android:navigationBarColor">@color/medicine_background</item>
+        <item name="android:colorAccent">@color/medicine_primary</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+</resources>

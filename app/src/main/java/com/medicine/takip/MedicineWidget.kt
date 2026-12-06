@@ -19,7 +19,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.room.Embedded
 import kotlinx.coroutines.CoroutineScope
@@ -163,7 +162,7 @@ class WidgetConfigurationActivity : ComponentActivity() {
         }
         val store = DoseStore.get(this)
         setContent {
-            MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xFF156754))) {
+            MedicineTheme {
                 Surface(Modifier.fillMaxSize()) {
                     val profiles by remember { store.dao.observeProfiles() }.collectAsState(emptyList())
                     var saving by remember { mutableStateOf(false) }

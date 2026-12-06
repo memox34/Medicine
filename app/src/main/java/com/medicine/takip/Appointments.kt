@@ -77,14 +77,12 @@ internal fun LazyListScope.appointmentItems(
     now: Long,
     notifications: Boolean,
     exact: Boolean,
-    add: () -> Unit,
     edit: (Appointment) -> Unit,
     share: (Appointment) -> Unit,
     enableNotifications: () -> Unit,
     enableExact: () -> Unit
 ) {
-    item {
-        Button(onClick = add) { Text("Randevu ekle") }
+    if (!notifications || !exact) item {
         if (!notifications) {
             Text("Randevu bildirimleri kapalı.", style = MaterialTheme.typography.bodySmall)
             TextButton(onClick = enableNotifications) { Text("Randevu bildirimlerini aç") }
