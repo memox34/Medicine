@@ -68,6 +68,20 @@ class MedicineWidget : AppWidgetProvider() {
     }
 
     companion object {
+        internal fun resetProfiles(context: Context) {
+            context.getSharedPreferences(WIDGET_PREFS, Context.MODE_PRIVATE).edit().clear().apply()
+            val manager = AppWidgetManager.getInstance(context)
+            for (id in manager.getAppWidgetIds(ComponentName(context, MedicineWidget::class.java))) {
+                val view = RemoteViews(context.packageName, R.layout.medicine_widget)
+                val configure = Intent(context, WidgetConfigurationActivity::class.java)
+                    .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
+                view.setTextViewText(R.id.widget_header, "Widget profilini seç")
+                view.setOnClickPendingIntent(R.id.widget_header, PendingIntent.getActivity(context, id, configure,
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+                manager.updateAppWidget(id, view)
+            }
+        }
+
         internal fun configure(context: Context, id: Int, profile: FamilyProfile) {
             context.getSharedPreferences(WIDGET_PREFS, Context.MODE_PRIVATE)
                 .edit().putLong(id.toString(), profile.id).apply()
@@ -87,9 +101,10 @@ class MedicineWidget : AppWidgetProvider() {
             val day = Instant.ofEpochMilli(now).atZone(zone).toLocalDate().toEpochDay()
             val widgetsByProfile = ids.filter { settings.contains(it.toString()) }
                 .groupBy { settings.getLong(it.toString(), 0L) }
+            val depleted = dao.depletedTemporaryIds().toSet()
             for ((profileId, widgets) in widgetsByProfile) {
                 val profileName = dao.profile(profileId)?.name ?: DEFAULT_PROFILE_NAME
-                val doses = dao.widgetDoses(profileId, day).filter { now < it.dose.expires(zone) }
+                val doses = dao.widgetDoses(profileId, day).filter { it.dose.planId !in depleted && now < it.dose.expires(zone) }
                     .sortedWith(compareBy<WidgetDose> {
                         if (it.dose.hasFixedTime) it.dose.reminder(zone) else it.dose.expires(zone)
                     }.thenByDescending { it.dose.minute })

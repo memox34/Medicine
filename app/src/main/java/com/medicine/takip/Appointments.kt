@@ -79,9 +79,11 @@ internal fun LazyListScope.appointmentItems(
     exact: Boolean,
     edit: (Appointment) -> Unit,
     share: (Appointment) -> Unit,
+    importCalendar: () -> Unit,
     enableNotifications: () -> Unit,
     enableExact: () -> Unit
 ) {
+    item { TextButton(onClick = importCalendar) { Text("Takvimden al") } }
     if (!notifications || !exact) item {
         if (!notifications) {
             Text("Randevu bildirimleri kapalı.", style = MaterialTheme.typography.bodySmall)
@@ -109,6 +111,8 @@ internal fun LazyListScope.appointmentItems(
 
 @Composable
 private fun AppointmentCard(appointment: Appointment, past: Boolean, edit: () -> Unit, share: () -> Unit) {
+    val context = LocalContext.current
+    var calendarUnavailable by remember { mutableStateOf(false) }
     OutlinedCard(onClick = edit, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -131,6 +135,10 @@ private fun AppointmentCard(appointment: Appointment, past: Boolean, edit: () ->
                 if (reminders.isNotEmpty()) {
                     Text(reminders.joinToString(" · ") { it.second }, style = MaterialTheme.typography.labelSmall)
                 }
+                TextButton(onClick = { calendarUnavailable = !openCalendarInsert(context, appointment) }) {
+                    Text("Takvime ekle")
+                }
+                if (calendarUnavailable) Text("Telefonda takvim uygulaması bulunamadı.")
             }
         }
     }
@@ -185,15 +193,17 @@ private fun ShareOption(label: String, checked: Boolean, change: (Boolean) -> Un
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AppointmentEditor(
-    appointment: Appointment?, profile: FamilyProfile, close: () -> Unit, save: (Appointment) -> Unit
+    appointment: Appointment?, profile: FamilyProfile, imported: Appointment? = null,
+    close: () -> Unit, save: (Appointment) -> Unit
 ) {
     val context = LocalContext.current
-    var day by rememberSaveable { mutableLongStateOf(appointment?.day ?: LocalDate.now().plusDays(1).toEpochDay()) }
-    var minute by rememberSaveable { mutableIntStateOf(appointment?.minute ?: 9 * 60) }
-    var hospital by rememberSaveable { mutableStateOf(appointment?.hospital.orEmpty()) }
-    var department by rememberSaveable { mutableStateOf(appointment?.department.orEmpty()) }
-    var doctor by rememberSaveable { mutableStateOf(appointment?.doctor.orEmpty()) }
-    var note by rememberSaveable { mutableStateOf(appointment?.note.orEmpty()) }
+    val seed = appointment ?: imported
+    var day by rememberSaveable { mutableLongStateOf(seed?.day ?: LocalDate.now().plusDays(1).toEpochDay()) }
+    var minute by rememberSaveable { mutableIntStateOf(seed?.minute ?: 9 * 60) }
+    var hospital by rememberSaveable { mutableStateOf(seed?.hospital.orEmpty()) }
+    var department by rememberSaveable { mutableStateOf(seed?.department.orEmpty()) }
+    var doctor by rememberSaveable { mutableStateOf(seed?.doctor.orEmpty()) }
+    var note by rememberSaveable { mutableStateOf(seed?.note.orEmpty()) }
     var status by rememberSaveable { mutableStateOf(appointment?.status ?: APPOINTMENT_SCHEDULED) }
     var mask by rememberSaveable { mutableIntStateOf(appointment?.reminderMask ?: (DAY_BEFORE or TWO_HOURS_BEFORE)) }
     val draft = Appointment(appointment?.id ?: 0L, profile.id, day, minute, hospital.trim(), department.trim(),
@@ -206,6 +216,7 @@ internal fun AppointmentEditor(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Profil · ${profile.name}", style = MaterialTheme.typography.labelLarge)
+                if (imported != null) Text("Takvimden gelen bilgileri kontrol et.", style = MaterialTheme.typography.bodySmall)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     TextButton(onClick = {
                         val date = LocalDate.ofEpochDay(day)

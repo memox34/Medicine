@@ -43,8 +43,10 @@ data class Plan(
     @ColumnInfo(defaultValue = "0") val profileId: Long = 0,
     @ColumnInfo(defaultValue = "0") val manualTracking: Boolean = false,
     val stockCheckedAt: Long? = null,
-    @ColumnInfo(defaultValue = "0") val archived: Boolean = false
+    @ColumnInfo(defaultValue = "0") val archived: Boolean = false,
+    val continuousUse: Boolean? = null
 ) {
+    fun isContinuous() = continuousUse ?: (reportStart != null)
     fun doseSlots() = times.split(",").map(String::toInt)
     fun reportEnd(): LocalDate? {
         val startDay = reportStart ?: return null
@@ -142,6 +144,9 @@ interface DoseDao {
     suspend fun alertPlans(): List<Plan>
     @Query(STOCK_BALANCES)
     suspend fun stockBalances(): List<StockBalance>
+    @Query("SELECT Plan.id FROM Plan JOIN (" + STOCK_BALANCES + ") stock ON stock.planId = Plan.id " +
+        "WHERE COALESCE(Plan.continuousUse, Plan.reportStart IS NOT NULL) = 0 AND stock.balance <= 0")
+    suspend fun depletedTemporaryIds(): List<Long>
     @Query("SELECT * FROM Dose WHERE state = 'pending'") suspend fun pending(): List<Dose>
     @Query("SELECT * FROM Dose WHERE id = :id") suspend fun dose(id: Long): Dose?
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insertDoses(doses: List<Dose>)
@@ -161,7 +166,7 @@ interface DoseDao {
 }
 
 @Database(entities = [Plan::class, Dose::class, StockBox::class, FamilyProfile::class, Appointment::class],
-    version = 8, exportSchema = false)
+    version = 9, exportSchema = false)
 abstract class DoseDatabase : RoomDatabase() {
     abstract fun dao(): DoseDao
 }
@@ -169,7 +174,7 @@ abstract class DoseDatabase : RoomDatabase() {
 class DoseStore private constructor(private val context: Context) {
     private val db = Room.databaseBuilder(context, DoseDatabase::class.java, "medicine.db")
         .addMigrations(stockMigration, reportMigration, reportPdfMigration, usageMigration, familyMigration,
-            archiveMigration, appointmentMigration).build()
+            archiveMigration, appointmentMigration, continuousUseMigration).build()
     val dao = db.dao()
     private val lock = Mutex()
 
@@ -256,14 +261,17 @@ class DoseStore private constructor(private val context: Context) {
         true
     }
 
-    suspend fun openBox(planId: Long, quantity: Long) = lock.withLock { db.withTransaction {
-        val plan = dao.plan(planId)
-        if (plan?.stockUnit != null && quantity > 0) {
-            val now = System.currentTimeMillis()
-            dao.insertBox(StockBox(planId = planId, quantity = quantity, openedAt = now))
-            dao.updatePlan(plan.copy(stockCheckedAt = now))
+    suspend fun openBox(planId: Long, quantity: Long) = lock.withLock {
+        db.withTransaction {
+            val plan = dao.plan(planId)
+            if (plan?.stockUnit != null && quantity > 0) {
+                val now = System.currentTimeMillis()
+                dao.insertBox(StockBox(planId = planId, quantity = quantity, openedAt = now))
+                dao.updatePlan(plan.copy(stockCheckedAt = now))
+            }
         }
-    } }
+        reconcile(System.currentTimeMillis(), ZoneId.systemDefault())
+    }
 
     suspend fun correctStock(planId: Long, quantity: Long) = lock.withLock {
         if (quantity < 0) return@withLock
@@ -278,6 +286,7 @@ class DoseStore private constructor(private val context: Context) {
             }
             dao.updatePlan(plan.copy(stockCheckedAt = now))
         }
+        reconcile(System.currentTimeMillis(), ZoneId.systemDefault())
     }
 
     suspend fun delete(planId: Long) = lock.withLock {
@@ -322,6 +331,7 @@ class DoseStore private constructor(private val context: Context) {
         val now = System.currentTimeMillis()
         val zone = ZoneId.systemDefault()
         val dose = dao.dose(id)
+        if (dose?.state == PENDING && dose.planId in dao.depletedTemporaryIds()) return@withLock null
         val before = if (dose != null && dose.revision == revision &&
             ((dose.state == PENDING && now >= dose.scheduled(zone) && now < dose.expires(zone)) ||
                 (correction && dose.state != PENDING && action != SNOOZE))) {
@@ -366,7 +376,7 @@ class DoseStore private constructor(private val context: Context) {
     suspend fun restoreBackup(uri: Uri) = lock.withLock {
         LocalBackup.restore(context, db, uri)
         context.getSystemService(android.app.NotificationManager::class.java).cancelAll()
-        context.getSharedPreferences(FOLLOW_UP_PREFS, Context.MODE_PRIVATE).edit().clear().apply()
+        FollowUpAlerts.clearDeliveryState(context)
         MedicineWidget.resetProfiles(context)
         reconcile(System.currentTimeMillis(), ZoneId.systemDefault())
     }
@@ -396,8 +406,16 @@ class DoseStore private constructor(private val context: Context) {
             }
         }
         var next = LocalDate.ofEpochDay(today + 1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val depleted = dao.depletedTemporaryIds().toSet()
+        val expiredWithoutStock = mutableListOf<Dose>()
         for (dose in dao.pending()) {
             val expires = dose.expires(zone)
+            if (dose.planId in depleted) {
+                if (dose.notified) Reminders.dismiss(context, dose.id)
+                if (now >= expires) expiredWithoutStock.add(dose)
+                else if (dose.notified) dao.updateDose(dose.copy(notified = false, revision = dose.revision + 1))
+                continue
+            }
             if (now >= expires) {
                 dao.updateDose(dose.copy(state = MISSED, revision = dose.revision + 1))
                 Reminders.dismiss(context, dose.id)
@@ -413,6 +431,7 @@ class DoseStore private constructor(private val context: Context) {
                 next = minOf(next, reminder)
             }
         }
+        if (expiredWithoutStock.isNotEmpty()) dao.deleteDoses(expiredWithoutStock)
         for (appointment in dao.pendingAppointments()) {
             val starts = appointment.startsAt(zone)
             if (starts <= now) continue
@@ -505,5 +524,11 @@ private val appointmentMigration = object : Migration(7, 8) {
                 status TEXT NOT NULL, reminderMask INTEGER NOT NULL, sentMask INTEGER NOT NULL
             )
         """.trimIndent())
+    }
+}
+
+private val continuousUseMigration = object : Migration(8, 9) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE Plan ADD COLUMN continuousUse INTEGER")
     }
 }

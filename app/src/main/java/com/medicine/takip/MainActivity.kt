@@ -150,6 +150,11 @@ private fun Tracker(
     val context = LocalContext.current
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var showingArchive by rememberSaveable { mutableStateOf(false) }
+    var medicineSearch by rememberSaveable { mutableStateOf("") }
+    var backupDialog by rememberSaveable { mutableStateOf(false) }
+    var followUpDialog by rememberSaveable { mutableStateOf(false) }
+    var importCalendar by rememberSaveable { mutableStateOf(false) }
+    var importedAppointment by remember { mutableStateOf<Appointment?>(null) }
     var showFamilyAlerts by rememberSaveable { mutableStateOf(false) }
     var profileId by rememberSaveable { mutableLongStateOf(0L) }
     var showProfiles by remember { mutableStateOf(false) }
@@ -181,8 +186,25 @@ private fun Tracker(
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     val zone = ZoneId.systemDefault()
-    val todayDoses = remember(doses, today, zone) {
-        doses.filter { it.day == today || (it.state == PENDING && it.snooze != null && it.day < today) }
+    val balancesByPlan = remember(stock) { stock.associate { it.planId to it.balance } }
+    val depleted = remember(plans, balancesByPlan) {
+        plans.filter { !it.isContinuous() && balancesByPlan[it.id]?.let { balance -> balance <= 0 } == true }
+            .map { it.id }.toSet()
+    }
+    val lowStockPlans = remember(plans, balancesByPlan, doses, today, zone) {
+        val pending = doses.filter { it.state == PENDING && it.day <= today + 1 }.groupBy { it.planId }
+        plans.filter { plan ->
+            val balance = balancesByPlan[plan.id] ?: return@filter false
+            if (!plan.active || plan.archived) return@filter false
+            val forecast = forecastStock(plan, balance, pending[plan.id].orEmpty(), today, zone)
+            val boundary = forecast?.firstShort ?: forecast?.lastCovered
+            balance <= 0 || boundary?.let { it.day <= today + 3 } == true
+        }.map { it.id }.toSet()
+    }
+    val todayDoses = remember(doses, today, zone, depleted) {
+        doses.filter {
+            it.planId !in depleted && (it.day == today || (it.state == PENDING && it.snooze != null && it.day < today))
+        }
             .sortedWith(compareBy<Dose> { it.state != PENDING }
                 .thenBy { if (it.hasFixedTime) it.reminder(zone) else it.expires(zone) }
                 .thenByDescending { if (it.hasFixedTime) 0 else it.minute })
@@ -201,6 +223,7 @@ private fun Tracker(
         if (shortcut != null) {
             editorId = null
             appointmentEditorId = null
+            importedAppointment = null
             shareAppointmentId = null
             profileId = shortcut.first
             tab = shortcut.second
@@ -240,7 +263,7 @@ private fun Tracker(
                     Text(if (tab == 1 && showingArchive) "Arşiv" else listOf("Bugün", "İlaçlarım", "Geçmiş", "Randevular")[tab],
                         modifier = Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
                     if (tab == 3) {
-                        TextButton(onClick = { appointmentEditorId = 0L },
+                        TextButton(onClick = { importedAppointment = null; appointmentEditorId = 0L },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
                             Text("+ Ekle", maxLines = 1)
                         }
@@ -263,6 +286,7 @@ private fun Tracker(
                                     leadingIcon = { RadioButton(selected = profile.id == profileId, onClick = null) },
                                     onClick = {
                                         profileId = profile.id
+                                        medicineSearch = ""
                                         showProfiles = false
                                         showingArchive = false
                                         if (tab != 3) tab = 1
@@ -275,6 +299,14 @@ private fun Tracker(
                             DropdownMenuItem(text = { Text("Profil adını düzenle") }, onClick = {
                                 showProfiles = false
                                 profileNameEditorId = profileId
+                            })
+                            DropdownMenuItem(text = { Text("Stok ve rapor uyarıları") }, onClick = {
+                                showProfiles = false
+                                followUpDialog = true
+                            })
+                            DropdownMenuItem(text = { Text("Yedekle ve geri yükle") }, onClick = {
+                                showProfiles = false
+                                backupDialog = true
                             })
                         }
                     }
@@ -311,8 +343,9 @@ private fun Tracker(
                         TextButton(onClick = { editorId = 0L }) { Text("İlaç ekle") }
                     }
                     items(todayDoses, key = { it.id }) { dose ->
+                        val lowStock = dose.planId in lowStockPlans
                         if (dose.state == TAKEN) {
-                            OutlinedCard(Modifier.fillMaxWidth()) {
+                            OutlinedCard(Modifier.fillMaxWidth(), colors = doseCardColors(lowStock)) {
                                 Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically) {
@@ -323,7 +356,7 @@ private fun Tracker(
                                 }
                             }
                         } else {
-                            DoseCard(dose, showDate = dose.day != today, usageNote = usageNotes[dose.planId]) {
+                            DoseCard(dose, showDate = dose.day != today, usageNote = usageNotes[dose.planId], lowStock = lowStock) {
                                 if (dose.state == PENDING && now >= dose.scheduled(zone) && now < dose.expires(zone)) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                         TextButton(onClick = { recordDose(dose, TAKEN) }) { Text("Aldım") }
@@ -346,9 +379,22 @@ private fun Tracker(
                             }
                         }
                     }
-                    val visiblePlans = plans.filter { it.archived == showingArchive }
+                    item {
+                        OutlinedTextField(medicineSearch, { medicineSearch = it }, Modifier.fillMaxWidth(),
+                            label = { Text(if (showingArchive) "Arşivde ara" else "İlaç ara") },
+                            singleLine = true, trailingIcon = if (medicineSearch.isNotEmpty()) {
+                                { TextButton(onClick = { medicineSearch = "" }) { Text("Temizle") } }
+                            } else null)
+                    }
+                    val visiblePlans = plans.filter {
+                        it.archived == showingArchive && it.name.contains(medicineSearch.trim(), ignoreCase = true)
+                    }
                     if (visiblePlans.isEmpty()) item {
-                        EmptyCard(if (showingArchive) "Arşivde ilaç yok." else "Henüz ilaç programı eklenmedi.")
+                        EmptyCard(when {
+                            medicineSearch.isNotBlank() -> "Aramaya uygun ilaç bulunamadı."
+                            showingArchive -> "Arşivde ilaç yok."
+                            else -> "Henüz ilaç programı eklenmedi."
+                        })
                     }
                     val pendingByPlan = doses.filter {
                         it.state == PENDING && it.day <= today + 1 && now < it.expires(zone)
@@ -526,10 +572,25 @@ private fun Tracker(
                     appointments, now, appointmentNotifications, exact,
                     edit = { appointmentEditorId = it.id },
                     share = { shareAppointmentId = it.id },
+                    importCalendar = { importCalendar = true },
                     enableNotifications = enableAppointmentNotifications, enableExact = enableExact
                 )
             }
         }
+    }
+    if (followUpDialog) FollowUpSettings(close = { followUpDialog = false }) {
+        followUpDialog = false
+        scope.launch { store.refresh() }
+    }
+    if (backupDialog) BackupDialog(store, close = { backupDialog = false }) {
+        profileId = 0L
+        medicineSearch = ""
+    }
+    if (importCalendar) CalendarImportDialog(profiles, profileId, close = { importCalendar = false }) { draft ->
+        importCalendar = false
+        profileId = draft.profileId
+        importedAppointment = draft
+        appointmentEditorId = 0L
     }
     profileNameEditorId?.let { id ->
         val creating = id == -1L
@@ -561,9 +622,11 @@ private fun Tracker(
         AppointmentShareDialog(appointment, owner?.name) { shareAppointmentId = null }
     }
     if (owner != null && (appointmentEditorId == 0L || editingAppointment != null)) {
-        AppointmentEditor(editingAppointment, owner, close = { appointmentEditorId = null }) { appointment ->
+        AppointmentEditor(editingAppointment, owner, importedAppointment,
+            close = { appointmentEditorId = null; importedAppointment = null }) { appointment ->
             if (appointmentEditorId != null) {
                 appointmentEditorId = null
+                importedAppointment = null
                 scope.launch { store.saveAppointment(appointment) }
             }
         }
@@ -674,8 +737,9 @@ private fun CardAction(@DrawableRes icon: Int, label: String, tint: Color = Mate
 }
 
 @Composable
-private fun DoseCard(dose: Dose, showDate: Boolean, usageNote: String? = null, actions: @Composable () -> Unit) {
-    OutlinedCard(Modifier.fillMaxWidth()) {
+private fun DoseCard(dose: Dose, showDate: Boolean, usageNote: String? = null, lowStock: Boolean = false,
+    actions: @Composable () -> Unit) {
+    OutlinedCard(Modifier.fillMaxWidth(), colors = doseCardColors(lowStock)) {
         Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)) {
             val date = if (showDate) "${dateLabel(dose.day)} · " else ""
@@ -693,9 +757,20 @@ private fun DoseCard(dose: Dose, showDate: Boolean, usageNote: String? = null, a
                 (dose.recordedAt?.let { " · Kayıt ${localTimeLabel(it)}" } ?: ""),
                 style = MaterialTheme.typography.bodySmall)
             usageNote?.let { Text("Kullanım notu · $it", style = MaterialTheme.typography.bodySmall) }
+            if (lowStock) Text("Stok azalıyor", style = MaterialTheme.typography.labelSmall)
             actions()
         }
     }
+}
+
+@Composable
+private fun doseCardColors(lowStock: Boolean): CardColors {
+    if (!lowStock) return CardDefaults.outlinedCardColors()
+    val dark = androidx.compose.foundation.isSystemInDarkTheme()
+    return CardDefaults.outlinedCardColors(
+        containerColor = if (dark) Color(0xFF413317) else Color(0xFFFFF1CD),
+        contentColor = if (dark) Color(0xFFFFE6AA) else Color(0xFF453400)
+    )
 }
 
 private fun localTimeLabel(millis: Long): String = Instant.ofEpochMilli(millis)
@@ -725,6 +800,7 @@ private fun PlanEditor(plan: Plan?, profileId: Long, close: () -> Unit, save: su
     var start by rememberSaveable { mutableLongStateOf(plan?.start ?: LocalDate.now().toEpochDay()) }
     var end by rememberSaveable { mutableStateOf(plan?.end) }
     var reported by rememberSaveable { mutableStateOf(plan?.reportStart != null) }
+    var continuousUse by rememberSaveable { mutableStateOf(plan?.continuousUse) }
     var reportStart by rememberSaveable { mutableStateOf(plan?.reportStart) }
     var reportMonths by rememberSaveable { mutableStateOf(plan?.reportMonths) }
     var reportPdfUri by rememberSaveable { mutableStateOf(plan?.reportPdfUri) }
@@ -796,6 +872,13 @@ private fun PlanEditor(plan: Plan?, profileId: Long, close: () -> Unit, save: su
                 ) {
                     Checkbox(checked = reported, onCheckedChange = null)
                     Text("Raporlu")
+                }
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    .toggleable(continuousUse ?: reported, role = Role.Checkbox, onValueChange = { continuousUse = it }),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = continuousUse ?: reported, onCheckedChange = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Sürekli kullanılan ilaç")
                 }
                 if (reported) {
                     TextButton(onClick = {
@@ -955,7 +1038,7 @@ private fun PlanEditor(plan: Plan?, profileId: Long, close: () -> Unit, save: su
                             reportMonths = reportMonths.takeIf { reported },
                             reportPdfUri = reportPdfUri.takeIf { reported },
                             usageNote = usageNote.trim().ifEmpty { null },
-                            profileId = profileId, manualTracking = manualTracking)
+                            profileId = profileId, manualTracking = manualTracking, continuousUse = continuousUse)
                         scope.launch {
                             if (!save(updated, initial, reported && pdfPicked)) {
                                 saving = false
