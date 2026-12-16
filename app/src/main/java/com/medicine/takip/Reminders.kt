@@ -25,8 +25,9 @@ object Reminders {
 
     fun enabled(context: Context): Boolean {
         val manager = prepare(context)
+        val channel = DoseSound.channel(context, manager, CHANNEL)
         return manager.areNotificationsEnabled() &&
-            manager.getNotificationChannel(CHANNEL).importance != NotificationManager.IMPORTANCE_NONE
+            manager.getNotificationChannel(channel).importance != NotificationManager.IMPORTANCE_NONE
     }
 
     fun appointmentsEnabled(context: Context): Boolean {
@@ -61,7 +62,10 @@ object Reminders {
         val open = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val notification = Notification.Builder(context, CHANNEL)
+        val manager = prepare(context)
+        val channel = DoseSound.channel(context, manager, CHANNEL)
+        val notification = Notification.Builder(context, channel)
+            .setCategory(if (DoseSound.isAlarmChannel(channel)) Notification.CATEGORY_ALARM else Notification.CATEGORY_REMINDER)
             .setSmallIcon(R.drawable.ic_dose)
             .setContentTitle(profileName?.let { "$it · ${dose.name}" } ?: dose.name)
             .setContentText(dose.amount)
@@ -74,7 +78,7 @@ object Reminders {
             val pending = PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_IMMUTABLE)
             notification.addAction(Notification.Action.Builder(null, label, pending).build())
         }
-        prepare(context).notify("dose-${dose.id}", 1, notification.build())
+        manager.notify("dose-${dose.id}", 1, notification.build())
         return true
     }
 

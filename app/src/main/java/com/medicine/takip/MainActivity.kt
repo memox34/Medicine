@@ -78,7 +78,8 @@ class MainActivity : ComponentActivity() {
         setContent {
             MedicineTheme {
                 Tracker(store, notifications, appointmentNotifications, exact, shortcut,
-                    { shortcut = null }, ::enableNotifications, ::enableAppointmentNotifications, ::enableExact)
+                    { shortcut = null }, ::enableNotifications, ::enableAppointmentNotifications, ::enableExact,
+                    ::refresh)
             }
         }
     }
@@ -145,9 +146,12 @@ class MainActivity : ComponentActivity() {
 private fun Tracker(
     store: DoseStore, notifications: Boolean, appointmentNotifications: Boolean, exact: Boolean,
     shortcut: Pair<Long, Int>?, consumeShortcut: () -> Unit,
-    enableNotifications: () -> Unit, enableAppointmentNotifications: () -> Unit, enableExact: () -> Unit
+    enableNotifications: () -> Unit, enableAppointmentNotifications: () -> Unit, enableExact: () -> Unit,
+    onDoseSoundChanged: () -> Unit
 ) {
     val context = LocalContext.current
+    var doseSoundMode by remember { mutableStateOf(DoseSound.mode(context)) }
+    var doseSoundDialog by rememberSaveable { mutableStateOf(false) }
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var showingArchive by rememberSaveable { mutableStateOf(false) }
     var medicineSearch by rememberSaveable { mutableStateOf("") }
@@ -304,6 +308,10 @@ private fun Tracker(
                                 showProfiles = false
                                 followUpDialog = true
                             })
+                            DropdownMenuItem(text = { Text("İlaç bildirim sesi") }, onClick = {
+                                showProfiles = false
+                                doseSoundDialog = true
+                            })
                             DropdownMenuItem(text = { Text("Yedekle ve geri yükle") }, onClick = {
                                 showProfiles = false
                                 backupDialog = true
@@ -319,6 +327,15 @@ private fun Tracker(
                             style = MaterialTheme.typography.bodySmall)
                         Text(if (pendingCount == 0) "Bekleyen doz yok" else "$pendingCount doz bekliyor",
                             style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                        TextButton(contentPadding = PaddingValues(horizontal = 4.dp), onClick = {
+                            val next = if (doseSoundMode == DoseSound.SILENT_MODE) DoseSound.ALARM_MODE else DoseSound.SILENT_MODE
+                            DoseSound.save(context, next)
+                            doseSoundMode = next
+                            onDoseSoundChanged()
+                        }) {
+                            Text(if (doseSoundMode == DoseSound.SILENT_MODE) "Sesi aç" else "Sessize al",
+                                style = MaterialTheme.typography.labelSmall)
+                        }
                     }
                 }
             }
@@ -577,6 +594,11 @@ private fun Tracker(
                 )
             }
         }
+    }
+    if (doseSoundDialog) DoseSoundSettings(close = { doseSoundDialog = false }) {
+        doseSoundDialog = false
+        doseSoundMode = DoseSound.mode(context)
+        onDoseSoundChanged()
     }
     if (followUpDialog) FollowUpSettings(close = { followUpDialog = false }) {
         followUpDialog = false
