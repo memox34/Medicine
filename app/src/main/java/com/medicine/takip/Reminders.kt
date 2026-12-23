@@ -16,9 +16,9 @@ const val APPOINTMENT_PROFILE = "com.medicine.takip.APPOINTMENT_PROFILE"
 object Reminders {
     fun prepare(context: Context): NotificationManager {
         val manager = context.getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(NotificationChannel(CHANNEL, "İlaç hatırlatmaları",
+        manager.createNotificationChannel(NotificationChannel(CHANNEL, context.getString(R.string.medicine_reminders),
             NotificationManager.IMPORTANCE_HIGH))
-        manager.createNotificationChannel(NotificationChannel(APPOINTMENT_CHANNEL, "Randevu hatırlatmaları",
+        manager.createNotificationChannel(NotificationChannel(APPOINTMENT_CHANNEL, context.getString(R.string.appointment_reminders),
             NotificationManager.IMPORTANCE_HIGH))
         return manager
     }
@@ -71,7 +71,7 @@ object Reminders {
             .setContentText(dose.amount)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setContentIntent(open)
-        for ((action, label) in listOf(TAKEN to "Aldım", SNOOZE to "15 dk ertele", SKIPPED to "Atla")) {
+        for ((action, label) in listOf(TAKEN to context.getString(R.string.take), SNOOZE to context.getString(R.string.snooze_15_min), SKIPPED to context.getString(R.string.skip))) {
             val intent = Intent(context, ReminderReceiver::class.java)
                 .setAction("com.medicine.takip.DOSE_ACTION")
                 .setData(Uri.parse("medicine://dose/${dose.id}/${dose.revision}/$action"))
@@ -97,8 +97,8 @@ object Reminders {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val notification = Notification.Builder(context, APPOINTMENT_CHANNEL)
             .setSmallIcon(R.drawable.ic_dose)
-            .setContentTitle("$owner · Randevu hatırlatması")
-            .setContentText("${appointment.label()} · ${appointment.hospital}")
+            .setContentTitle(context.getString(R.string.appointment_reminder, owner))
+            .setContentText("${appointment.label(context)} · ${appointment.hospital}")
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setAutoCancel(true)
             .setContentIntent(open)

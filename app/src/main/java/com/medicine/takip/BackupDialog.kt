@@ -13,6 +13,7 @@ import java.time.LocalDate
 
 @Composable
 internal fun BackupDialog(store: DoseStore, close: () -> Unit, restored: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
     var message by rememberSaveable { mutableStateOf<String?>(null) }
@@ -29,7 +30,7 @@ internal fun BackupDialog(store: DoseStore, close: () -> Unit, restored: () -> U
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                message = "Yedekleme işlemi tamamlanamadı. Dosyayı ve erişim iznini kontrol et."
+                message = context.getString(R.string.backup_could_not_complete_check_the_file)
             } finally {
                 busy = false
             }
@@ -37,41 +38,41 @@ internal fun BackupDialog(store: DoseStore, close: () -> Unit, restored: () -> U
     }
 
     val create = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        if (uri != null) run({ store.exportBackup(uri) }, "Yedek dosyası kaydedildi.")
+        if (uri != null) run({ store.exportBackup(uri) }, context.getString(R.string.backup_file_saved))
     }
     val select = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         restoreUri = uri?.toString()
     }
 
-    AlertDialog(onDismissRequest = { if (!busy) close() }, title = { Text("Yedekle ve geri yükle") },
+    AlertDialog(onDismissRequest = { if (!busy) close() }, title = { Text(context.getString(R.string.back_up_and_restore)) },
         text = {
             Column {
-                Text("Profiller, ilaçlar, doz geçmişi, stoklar, rapor bilgileri ve randevular yedeklenir.")
-                Text("Rapor PDF’lerini ayrı sakla. Geri yükledikten sonra ilaç kartına yeniden bağlayabilirsin.")
+                Text(context.getString(R.string.back_up_profiles_medicines_dose_history_stock))
+                Text(context.getString(R.string.keep_your_report_pdfs_separately_you_can))
                 TextButton(enabled = !busy, onClick = {
                     create.launch("ilac-takibim-${LocalDate.now()}.json")
-                }) { Text("Yedek oluştur") }
+                }) { Text(context.getString(R.string.create_backup)) }
                 TextButton(enabled = !busy, onClick = { select.launch(arrayOf("application/json", "text/plain")) }) {
-                    Text("Yedekten geri yükle")
+                    Text(context.getString(R.string.restore_from_backup))
                 }
                 if (busy) LinearProgressIndicator()
                 message?.let { Text(it) }
             }
         },
-        confirmButton = { TextButton(enabled = !busy, onClick = close) { Text("Kapat") } })
+        confirmButton = { TextButton(enabled = !busy, onClick = close) { Text(context.getString(R.string.close)) } })
 
     restoreUri?.let { uri ->
-        AlertDialog(onDismissRequest = { restoreUri = null }, title = { Text("Yedek geri yüklensin mi?") },
-            text = { Text("Seçilen yedek bu cihazdaki mevcut kayıtların yerine geçecek.") },
+        AlertDialog(onDismissRequest = { restoreUri = null }, title = { Text(context.getString(R.string.restore_backup)) },
+            text = { Text(context.getString(R.string.the_selected_backup_will_replace_the_records)) },
             confirmButton = {
                 TextButton(onClick = {
                     restoreUri = null
                     run({
                         store.restoreBackup(Uri.parse(uri))
                         restored()
-                    }, "Kayıtlar geri yüklendi. Widget profilini ana ekrandan yeniden seçebilirsin.")
-                }) { Text("Geri yükle", color = MaterialTheme.colorScheme.error) }
+                    }, context.getString(R.string.records_restored_you_can_select_the_widget))
+                }) { Text(context.getString(R.string.restore), color = MaterialTheme.colorScheme.error) }
             },
-            dismissButton = { TextButton(onClick = { restoreUri = null }) { Text("Vazgeç") } })
+            dismissButton = { TextButton(onClick = { restoreUri = null }) { Text(context.getString(R.string.cancel)) } })
     }
 }

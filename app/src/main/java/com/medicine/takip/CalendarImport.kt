@@ -31,8 +31,9 @@ private data class CalendarEntry(val title: String, val start: Long, val locatio
             line.substringAfter(':', "").trim().takeIf { it.isNotEmpty() && labels.any { label -> label.equals(key, true) } }
         }.firstOrNull().orEmpty()
         return Appointment(profileId = profile, day = date.toLocalDate().toEpochDay(),
-            minute = date.hour * 60 + date.minute, hospital = field("Hastane", "Sağlık tesisi").ifBlank { location },
-            department = field("Bölüm", "Klinik", "Poliklinik"), doctor = field("Doktor", "Hekim"),
+            minute = date.hour * 60 + date.minute,
+            hospital = field("Hastane", "Sağlık tesisi", "Hospital").ifBlank { location },
+            department = field("Bölüm", "Klinik", "Poliklinik", "Department"), doctor = field("Doktor", "Hekim", "Doctor"),
             note = title)
     }
 }
@@ -76,17 +77,18 @@ internal fun CalendarImportDialog(
             catch (_: IllegalArgumentException) { error = true }
         }
     }
-    AlertDialog(onDismissRequest = close, title = { Text("Takvimden al") },
+    AlertDialog(onDismissRequest = close, title = { Text(context.getString(R.string.import_from_calendar)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (!permitted) {
-                    Text("Yaklaşan etkinlikleri listelemek için takvim erişimini aç.")
-                    TextButton(onClick = { permission.launch(Manifest.permission.READ_CALENDAR) }) { Text("Takvim erişimine izin ver") }
-                } else if (error) Text("Telefondaki takvim okunamadı.")
+                    Text(context.getString(R.string.allow_calendar_access_to_list_upcoming_events))
+                    TextButton(onClick = { permission.launch(Manifest.permission.READ_CALENDAR) }) { Text(context.getString(R.string.allow_calendar_access)) }
+                } else if (error) Text(context.getString(R.string.the_calendar_could_not_be_read))
                 else {
                     Box {
                         TextButton(onClick = { menu = true }) {
-                            Text("Profil · ${profiles.firstOrNull { it.id == profileId }?.name.orEmpty()} ▾")
+                            val name = profiles.firstOrNull { it.id == profileId }?.name.orEmpty()
+                            Text(context.getString(R.string.profile_70, name))
                         }
                         DropdownMenu(menu, onDismissRequest = { menu = false }) {
                             profiles.forEach { profile ->
@@ -98,15 +100,15 @@ internal fun CalendarImportDialog(
                         }
                     }
                     val loaded = entries
-                    if (loaded == null) Text("Takvim yükleniyor…")
-                    else if (loaded.isEmpty()) Text("Önümüzdeki 90 gün için saatli etkinlik bulunamadı.")
+                    if (loaded == null) Text(context.getString(R.string.loading_calendar))
+                    else if (loaded.isEmpty()) Text(context.getString(R.string.no_timed_events_found_in_the_next))
                     else LazyColumn(Modifier.heightIn(max = 320.dp)) {
                         items(loaded) { entry ->
                             val draft = entry.draft(profileId)
                             TextButton(modifier = Modifier.fillMaxWidth(), onClick = { choose(draft) }) {
                                 Column(Modifier.fillMaxWidth()) {
-                                    Text(entry.title.ifBlank { "Takvim etkinliği" })
-                                    Text(draft.label(), style = MaterialTheme.typography.bodySmall)
+                                    Text(entry.title.ifBlank { context.getString(R.string.calendar_event) })
+                                    Text(draft.label(context), style = MaterialTheme.typography.bodySmall)
                                 }
                             }
                         }
@@ -114,7 +116,7 @@ internal fun CalendarImportDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = close) { Text("Kapat") } })
+        confirmButton = { TextButton(onClick = close) { Text(context.getString(R.string.close)) } })
 }
 
 internal fun openCalendarInsert(context: Context, appointment: Appointment): Boolean {
@@ -122,7 +124,7 @@ internal fun openCalendarInsert(context: Context, appointment: Appointment): Boo
     val intent = Intent(Intent.ACTION_INSERT, CalendarContract.Events.CONTENT_URI)
         .putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, start)
         .putExtra(CalendarContract.EXTRA_EVENT_END_TIME, start + 30 * 60_000L)
-        .putExtra(CalendarContract.Events.TITLE, "Doktor randevusu · ${appointment.department}")
+        .putExtra(CalendarContract.Events.TITLE, context.getString(R.string.doctor_appointment_74, appointment.department))
         .putExtra(CalendarContract.Events.EVENT_LOCATION, appointment.hospital)
     return try {
         context.startActivity(intent)

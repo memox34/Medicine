@@ -75,7 +75,7 @@ class MedicineWidget : AppWidgetProvider() {
                 val view = RemoteViews(context.packageName, R.layout.medicine_widget)
                 val configure = Intent(context, WidgetConfigurationActivity::class.java)
                     .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
-                view.setTextViewText(R.id.widget_header, "Widget profilini seç")
+                view.setTextViewText(R.id.widget_header, context.getString(R.string.choose_widget_profile))
                 view.setOnClickPendingIntent(R.id.widget_header, PendingIntent.getActivity(context, id, configure,
                     PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
                 manager.updateAppWidget(id, view)
@@ -86,7 +86,7 @@ class MedicineWidget : AppWidgetProvider() {
             context.getSharedPreferences(WIDGET_PREFS, Context.MODE_PRIVATE)
                 .edit().putLong(id.toString(), profile.id).apply()
             AppWidgetManager.getInstance(context).updateAppWidget(id,
-                render(context, id, profile.id, profile.name, listOf("Dozlar yükleniyor…"), "Randevu yükleniyor…"))
+                render(context, id, profile.id, profile.name, listOf(context.getString(R.string.loading_doses)), context.getString(R.string.loading_appointment)))
         }
 
         internal fun requestUpdate(context: Context) {
@@ -103,7 +103,7 @@ class MedicineWidget : AppWidgetProvider() {
                 .groupBy { settings.getLong(it.toString(), 0L) }
             val depleted = dao.depletedTemporaryIds().toSet()
             for ((profileId, widgets) in widgetsByProfile) {
-                val profileName = dao.profile(profileId)?.name ?: DEFAULT_PROFILE_NAME
+                val profileName = dao.profile(profileId)?.name ?: context.getString(R.string.me)
                 val doses = dao.widgetDoses(profileId, day).filter { it.dose.planId !in depleted && now < it.dose.expires(zone) }
                     .sortedWith(compareBy<WidgetDose> {
                         if (it.dose.hasFixedTime) it.dose.reminder(zone) else it.dose.expires(zone)
@@ -115,12 +115,12 @@ class MedicineWidget : AppWidgetProvider() {
                         val time = Instant.ofEpochMilli(dose.reminder(zone)).atZone(zone).format(widgetClock)
                         "$time · ${dose.name}"
                     } else {
-                        "${dose.name} · ${note ?: "Saat bağımsız"}"
+                        "${dose.name} · ${note ?: context.getString(R.string.flexible_label)}"
                     }
-                }.ifEmpty { listOf("Bekleyen doz yok") }
+                }.ifEmpty { listOf(context.getString(R.string.no_pending_doses)) }
                 val nextAppointment = appointment?.let {
-                    "Randevu · ${it.label()}\n${it.hospital}"
-                } ?: "Yaklaşan randevu yok"
+                    context.getString(R.string.appointment_n, it.label(context), it.hospital)
+                } ?: context.getString(R.string.no_upcoming_appointment)
                 for (id in widgets) {
                     val height = manager.getAppWidgetOptions(id).getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT)
                     val fontScale = context.resources.configuration.fontScale.coerceAtLeast(1f)
@@ -142,7 +142,7 @@ class MedicineWidget : AppWidgetProvider() {
         ): RemoteViews {
             val views = RemoteViews(context.packageName, R.layout.medicine_widget)
             val today = open(context, id, profileId, WIDGET_DOSE_PROFILE)
-            views.setTextViewText(R.id.widget_header, "Bugün · $profileName")
+            views.setTextViewText(R.id.widget_header, context.getString(R.string.today_296, profileName))
             views.setOnClickPendingIntent(R.id.widget_header, today)
             for ((index, rowId) in rowIds.withIndex()) {
                 views.setViewVisibility(rowId, if (index < doses.size) View.VISIBLE else View.GONE)
@@ -177,6 +177,7 @@ class WidgetConfigurationActivity : ComponentActivity() {
         }
         val store = DoseStore.get(this)
         setContent {
+            val context = this@WidgetConfigurationActivity
             MedicineTheme {
                 Surface(Modifier.fillMaxSize()) {
                     val profiles by remember { store.dao.observeProfiles() }.collectAsState(emptyList())
@@ -184,10 +185,10 @@ class WidgetConfigurationActivity : ComponentActivity() {
                     LazyColumn(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
                         contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         item {
-                            Text("Widget profili", style = MaterialTheme.typography.headlineSmall)
-                            Text("Ana ekranda görmek istediğin kişiyi seç.")
+                            Text(context.getString(R.string.widget_profile), style = MaterialTheme.typography.headlineSmall)
+                            Text(context.getString(R.string.choose_the_person_to_show_on_your))
                         }
-                        items(profiles.withPersonalProfile(), key = { it.id }) { profile ->
+                        items(profiles.withPersonalProfile(this@WidgetConfigurationActivity), key = { it.id }) { profile ->
                             OutlinedButton(enabled = !saving, modifier = Modifier.fillMaxWidth(), onClick = {
                                 if (!saving) {
                                     saving = true
@@ -199,7 +200,7 @@ class WidgetConfigurationActivity : ComponentActivity() {
                                 }
                             }) { Text(profile.name) }
                         }
-                        item { TextButton(enabled = !saving, onClick = { finish() }) { Text("Vazgeç") } }
+                        item { TextButton(enabled = !saving, onClick = { finish() }) { Text(context.getString(R.string.cancel)) } }
                     }
                 }
             }

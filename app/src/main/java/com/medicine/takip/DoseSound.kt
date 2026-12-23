@@ -45,7 +45,7 @@ internal object DoseSound {
             val tone = tone(context)
             val id = ALARM + UUID.nameUUIDFromBytes(tone.toString().toByteArray(Charsets.UTF_8))
             if (manager.getNotificationChannel(id) == null) {
-                manager.createNotificationChannel(NotificationChannel(id, "İlaç alarm sesi", NotificationManager.IMPORTANCE_HIGH).apply {
+                manager.createNotificationChannel(NotificationChannel(id, context.getString(R.string.medicine_alarm_sound), NotificationManager.IMPORTANCE_HIGH).apply {
                     setSound(tone, AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
                 })
@@ -54,7 +54,7 @@ internal object DoseSound {
         }
         SILENT_MODE -> {
             if (manager.getNotificationChannel(SILENT) == null) {
-                manager.createNotificationChannel(NotificationChannel(SILENT, "Sessiz ilaç hatırlatmaları",
+                manager.createNotificationChannel(NotificationChannel(SILENT, context.getString(R.string.muted_medicine_reminders),
                     NotificationManager.IMPORTANCE_HIGH).apply {
                     setSound(null, null)
                     enableVibration(false)
@@ -89,17 +89,17 @@ internal fun DoseSoundSettings(close: () -> Unit, saved: () -> Unit) {
     }
     val title = remember(toneText) {
         val ringtone = RingtoneManager.getRingtone(context, Uri.parse(toneText))
-        runCatching { ringtone?.getTitle(context) }.getOrNull() ?: "Varsayılan alarm sesi"
+        runCatching { ringtone?.getTitle(context) }.getOrNull() ?: context.getString(R.string.default_alarm_sound)
     }
-    AlertDialog(onDismissRequest = close, title = { Text("İlaç bildirim sesi") },
+    AlertDialog(onDismissRequest = close, title = { Text(context.getString(R.string.medicine_notification_sound)) },
         text = {
             Column {
-                val options = listOf(DoseSound.ALARM_MODE to "Alarm sesi kullan",
-                    DoseSound.SILENT_MODE to "Sessize al", DoseSound.SYSTEM_MODE to "Sistem bildirimi")
+                val options = listOf(DoseSound.ALARM_MODE to context.getString(R.string.use_alarm_sound),
+                    DoseSound.SILENT_MODE to context.getString(R.string.mute), DoseSound.SYSTEM_MODE to context.getString(R.string.system_notification))
                 options.forEach { (value, label) ->
                     FilterChip(selected = mode == value, onClick = { mode = value }, label = { Text(label) })
                 }
-                Text("Seçili ses · $title")
+                Text(context.getString(R.string.selected_sound, title))
                 TextButton(onClick = {
                     val intent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER)
                         .putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_ALARM)
@@ -108,12 +108,12 @@ internal fun DoseSoundSettings(close: () -> Unit, saved: () -> Unit) {
                         .putExtra(RingtoneManager.EXTRA_RINGTONE_DEFAULT_URI, Settings.System.DEFAULT_ALARM_ALERT_URI)
                         .putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, Uri.parse(toneText))
                     try { picker.launch(intent) } catch (_: ActivityNotFoundException) { missingPicker = true }
-                }) { Text("Ses seç") }
-                if (missingPicker) Text("Bu telefonda ses seçici açılamadı.")
-                Text("Alarm sesi, telefonun alarm ses düzeyine ve Rahatsız Etmeyin ayarına bağlıdır.",
+                }) { Text(context.getString(R.string.choose_sound)) }
+                if (missingPicker) Text(context.getString(R.string.the_sound_picker_could_not_open_on))
+                Text(context.getString(R.string.alarm_sound_follows_your_phone_s_alarm),
                     style = MaterialTheme.typography.bodySmall)
             }
         },
-        confirmButton = { TextButton(onClick = { DoseSound.save(context, mode, Uri.parse(toneText)); saved() }) { Text("Kaydet") } },
-        dismissButton = { TextButton(onClick = close) { Text("Vazgeç") } })
+        confirmButton = { TextButton(onClick = { DoseSound.save(context, mode, Uri.parse(toneText)); saved() }) { Text(context.getString(R.string.save)) } },
+        dismissButton = { TextButton(onClick = close) { Text(context.getString(R.string.cancel)) } })
 }

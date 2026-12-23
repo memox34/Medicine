@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -19,6 +20,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
@@ -43,24 +45,21 @@ import kotlinx.coroutines.withContext
 import java.io.FileNotFoundException
 import java.time.*
 import java.time.format.DateTimeFormatter
-import java.util.Locale
 
-private val calendarFormat = DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.forLanguageTag("tr"))
-private val headerFormat = DateTimeFormatter.ofPattern("d MMMM, EEEE", Locale.forLanguageTag("tr"))
 private val clockFormat = DateTimeFormatter.ofPattern("HH:mm")
-private val weekdays = listOf("Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz")
+private val weekdays = listOf(R.string.mon, R.string.tue, R.string.wed, R.string.thu, R.string.fri, R.string.sat, R.string.sun)
 private const val ALL_DAYS = 0b1111111
 private const val PDF_TYPE = "application/pdf"
-private val reportPeriods = listOf(6 to "6 ay", 12 to "1 yıl", 24 to "2 yıl")
+private val reportPeriods = listOf(6 to R.string.label_6_months, 12 to R.string.label_1_year, 24 to R.string.label_2_years)
 private val navigationItems = listOf(
-    "Bugün" to R.drawable.ic_nav_today,
-    "İlaçlar" to R.drawable.ic_nav_medicines,
-    "Geçmiş" to R.drawable.ic_nav_history,
-    "Randevu" to R.drawable.ic_nav_calendar
+    R.string.today to R.drawable.ic_nav_today,
+    R.string.medicines to R.drawable.ic_nav_medicines,
+    R.string.history to R.drawable.ic_nav_history,
+    R.string.visits to R.drawable.ic_nav_calendar
 )
-private fun timeLabel(minute: Int) = if (minute < 0) "Saat bağımsız · ${-minute}. kullanım"
+private fun timeLabel(context: Context, minute: Int) = if (minute < 0) context.getString(R.string.no_fixed_time_dose, -minute)
     else LocalTime.of(minute / 60, minute % 60).format(clockFormat)
-private fun dateLabel(day: Long) = LocalDate.ofEpochDay(day).format(calendarFormat)
+private fun dateLabel(context: Context, day: Long) = LocalDate.ofEpochDay(day).localizedDate(context)
 
 class MainActivity : ComponentActivity() {
     private val store by lazy { DoseStore.get(this) }
@@ -156,11 +155,13 @@ private fun Tracker(
     var showingArchive by rememberSaveable { mutableStateOf(false) }
     var medicineSearch by rememberSaveable { mutableStateOf("") }
     var backupDialog by rememberSaveable { mutableStateOf(false) }
+    var privacyDialog by rememberSaveable { mutableStateOf(false) }
     var followUpDialog by rememberSaveable { mutableStateOf(false) }
     var importCalendar by rememberSaveable { mutableStateOf(false) }
     var importedAppointment by remember { mutableStateOf<Appointment?>(null) }
     var showFamilyAlerts by rememberSaveable { mutableStateOf(false) }
     var profileId by rememberSaveable { mutableLongStateOf(0L) }
+    var showingSettings by rememberSaveable { mutableStateOf(false) }
     var showProfiles by remember { mutableStateOf(false) }
     var profileNameEditorId by rememberSaveable { mutableStateOf<Long?>(null) }
     var editorId by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -175,7 +176,7 @@ private fun Tracker(
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val today = Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault()).toLocalDate().toEpochDay()
     val savedProfiles by remember { store.dao.observeProfiles() }.collectAsState(emptyList())
-    val profiles = remember(savedProfiles) { savedProfiles.withPersonalProfile() }
+    val profiles = remember(savedProfiles, context) { savedProfiles.withPersonalProfile(context) }
     val allAppointments by remember { store.dao.observeAppointments() }.collectAsState(emptyList())
     val appointments = remember(allAppointments, profileId) { allAppointments.filter { it.profileId == profileId } }
     val allPlans by remember { store.dao.observePlans() }.collectAsState(emptyList())
@@ -218,8 +219,8 @@ private fun Tracker(
         scope.launch {
             val previous = store.act(dose.id, dose.revision, action) ?: return@launch
             snackbar.currentSnackbarData?.dismiss()
-            val message = if (action == TAKEN) "${dose.name} alındı" else "${dose.name} atlandı"
-            if (snackbar.showSnackbar(message, actionLabel = "Geri al", duration = SnackbarDuration.Long) ==
+            val message = if (action == TAKEN) context.getString(R.string.marked_as_taken, dose.name) else context.getString(R.string.marked_as_skipped, dose.name)
+            if (snackbar.showSnackbar(message, actionLabel = context.getString(R.string.undo), duration = SnackbarDuration.Long) ==
                 SnackbarResult.ActionPerformed) store.undoRecentDose(previous)
         }
     }
@@ -230,6 +231,7 @@ private fun Tracker(
             importedAppointment = null
             shareAppointmentId = null
             profileId = shortcut.first
+            showingSettings = false
             tab = shortcut.second
             consumeShortcut()
         }
@@ -245,38 +247,51 @@ private fun Tracker(
         }
     }
 
+    val trackerListState = rememberLazyListState()
+    BackHandler(enabled = showingSettings) { showingSettings = false }
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets.safeDrawing,
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
-            NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+            if (!showingSettings) NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                 navigationItems.forEachIndexed { index, (label, icon) ->
                     NavigationBarItem(selected = tab == index, onClick = { tab = index },
                         icon = { Icon(painterResource(icon), contentDescription = null, modifier = Modifier.size(24.dp)) },
-                        label = { Text(label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) })
+                        label = { Text(context.getString(label), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) })
                 }
             }
         }
     ) { padding ->
-        LazyColumn(modifier = Modifier.fillMaxSize().padding(padding),
+        if (showingSettings) {
+            TrackerSettings(
+                modifier = Modifier.padding(padding),
+                onBack = { showingSettings = false },
+                onSound = { doseSoundDialog = true },
+                onAlerts = { followUpDialog = true },
+                onBackup = { backupDialog = true },
+                onPrivacy = { privacyDialog = true }
+            )
+            return@Scaffold
+        }
+        LazyColumn(state = trackerListState, modifier = Modifier.fillMaxSize().padding(padding),
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)) {
             item {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (tab == 1 && showingArchive) "Arşiv" else listOf("Bugün", "İlaçlarım", "Geçmiş", "Randevular")[tab],
+                    Text(if (tab == 1 && showingArchive) context.getString(R.string.archive) else listOf(context.getString(R.string.today), context.getString(R.string.my_medicines), context.getString(R.string.history), context.getString(R.string.appointments))[tab],
                         modifier = Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
                     if (tab == 3) {
                         TextButton(onClick = { importedAppointment = null; appointmentEditorId = 0L },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
-                            Text("+ Ekle", maxLines = 1)
+                            Text(context.getString(R.string.add), maxLines = 1)
                         }
                     }
                     Box {
                         val activeName = profiles.firstOrNull { it.id == profileId }?.name
                         TextButton(onClick = { showProfiles = true },
                             contentPadding = PaddingValues(horizontal = 6.dp)) {
-                            Icon(painterResource(R.drawable.ic_profile), contentDescription = "Profil",
+                            Icon(painterResource(R.drawable.ic_profile), contentDescription = context.getString(R.string.profile_140),
                                 modifier = Modifier.size(20.dp))
                             if (activeName != null) {
                                 Spacer(Modifier.width(4.dp))
@@ -296,25 +311,18 @@ private fun Tracker(
                                         if (tab != 3) tab = 1
                                     })
                             }
-                            DropdownMenuItem(text = { Text("Aile bireyi ekle") }, onClick = {
+                            DropdownMenuItem(text = { Text(context.getString(R.string.add_family_member)) }, onClick = {
                                 showProfiles = false
                                 profileNameEditorId = -1L
                             })
-                            DropdownMenuItem(text = { Text("Profil adını düzenle") }, onClick = {
+                            DropdownMenuItem(text = { Text(context.getString(R.string.edit_profile_name)) }, onClick = {
                                 showProfiles = false
                                 profileNameEditorId = profileId
                             })
-                            DropdownMenuItem(text = { Text("Stok ve rapor uyarıları") }, onClick = {
+                            HorizontalDivider()
+                            DropdownMenuItem(text = { Text(context.getString(R.string.settings_title)) }, onClick = {
                                 showProfiles = false
-                                followUpDialog = true
-                            })
-                            DropdownMenuItem(text = { Text("İlaç bildirim sesi") }, onClick = {
-                                showProfiles = false
-                                doseSoundDialog = true
-                            })
-                            DropdownMenuItem(text = { Text("Yedekle ve geri yükle") }, onClick = {
-                                showProfiles = false
-                                backupDialog = true
+                                showingSettings = true
                             })
                         }
                     }
@@ -323,9 +331,9 @@ private fun Tracker(
                     val pendingCount = todayDoses.count { it.state == PENDING && now < it.expires(zone) }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        Text(LocalDate.ofEpochDay(today).format(headerFormat), Modifier.weight(1f),
+                        Text(LocalDate.ofEpochDay(today).localizedDate(context, R.string.today_pattern), Modifier.weight(1f),
                             style = MaterialTheme.typography.bodySmall)
-                        Text(if (pendingCount == 0) "Bekleyen doz yok" else "$pendingCount doz bekliyor",
+                        Text(if (pendingCount == 0) context.getString(R.string.no_pending_doses) else context.getString(R.string.pending_doses, pendingCount),
                             style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                         TextButton(contentPadding = PaddingValues(horizontal = 4.dp), onClick = {
                             val next = if (doseSoundMode == DoseSound.SILENT_MODE) DoseSound.ALARM_MODE else DoseSound.SILENT_MODE
@@ -333,7 +341,7 @@ private fun Tracker(
                             doseSoundMode = next
                             onDoseSoundChanged()
                         }) {
-                            Text(if (doseSoundMode == DoseSound.SILENT_MODE) "Sesi aç" else "Sessize al",
+                            Text(if (doseSoundMode == DoseSound.SILENT_MODE) context.getString(R.string.unmute) else context.getString(R.string.mute),
                                 style = MaterialTheme.typography.labelSmall)
                         }
                     }
@@ -345,19 +353,19 @@ private fun Tracker(
                         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
                             Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
                                 if (!notifications) {
-                                    Text("Hatırlatma bildirimleri kapalı.")
-                                    TextButton(onClick = enableNotifications) { Text("Bildirimleri aç") }
+                                    Text(context.getString(R.string.reminder_notifications_are_off))
+                                    TextButton(onClick = enableNotifications) { Text(context.getString(R.string.enable_notifications)) }
                                 }
                                 if (!exact) {
-                                    Text("Kesin alarm izni kapalı. Hatırlatmalar gecikebilir.")
-                                    TextButton(onClick = enableExact) { Text("Kesin alarm iznini aç") }
+                                    Text(context.getString(R.string.exact_alarms_are_disabled_reminders_may_be))
+                                    TextButton(onClick = enableExact) { Text(context.getString(R.string.allow_exact_alarms)) }
                                 }
                             }
                         }
                     }
                     if (todayDoses.isEmpty()) item {
-                        EmptyCard("Bugün için planlanmış doz yok.")
-                        TextButton(onClick = { editorId = 0L }) { Text("İlaç ekle") }
+                        EmptyCard(context.getString(R.string.no_doses_scheduled_for_today))
+                        TextButton(onClick = { editorId = 0L }) { Text(context.getString(R.string.add_medicine)) }
                     }
                     items(todayDoses, key = { it.id }) { dose ->
                         val lowStock = dose.planId in lowStockPlans
@@ -368,7 +376,7 @@ private fun Tracker(
                                     verticalAlignment = Alignment.CenterVertically) {
                                     Text(dose.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text("Alındı", style = MaterialTheme.typography.labelSmall,
+                                    Text(context.getString(R.string.taken), style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.primary, maxLines = 1)
                                 }
                             }
@@ -376,11 +384,11 @@ private fun Tracker(
                             DoseCard(dose, showDate = dose.day != today, usageNote = usageNotes[dose.planId], lowStock = lowStock) {
                                 if (dose.state == PENDING && now >= dose.scheduled(zone) && now < dose.expires(zone)) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        TextButton(onClick = { recordDose(dose, TAKEN) }) { Text("Aldım") }
+                                        TextButton(onClick = { recordDose(dose, TAKEN) }) { Text(context.getString(R.string.take)) }
                                         if (dose.hasFixedTime) {
-                                            TextButton(onClick = { scope.launch { store.act(dose.id, dose.revision, SNOOZE) } }) { Text("15 dk ertele") }
+                                            TextButton(onClick = { scope.launch { store.act(dose.id, dose.revision, SNOOZE) } }) { Text(context.getString(R.string.snooze_15_min)) }
                                         }
-                                        TextButton(onClick = { recordDose(dose, SKIPPED) }) { Text("Atla") }
+                                        TextButton(onClick = { recordDose(dose, SKIPPED) }) { Text(context.getString(R.string.skip)) }
                                     }
                                 }
                             }
@@ -389,18 +397,21 @@ private fun Tracker(
                 }
                 1 -> {
                     item {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (!showingArchive) Button(onClick = { editorId = 0L }) { Text("İlaç ekle") }
-                            TextButton(onClick = { showingArchive = !showingArchive }) {
-                                Text(if (showingArchive) "İlaçlarıma dön" else "Arşiv")
-                            }
+                        TabRow(selectedTabIndex = if (showingArchive) 1 else 0) {
+                            Tab(selected = !showingArchive, onClick = { showingArchive = false },
+                                text = { Text(context.getString(R.string.active_medicines)) })
+                            Tab(selected = showingArchive, onClick = { showingArchive = true },
+                                text = { Text(context.getString(R.string.archive)) })
+                        }
+                        if (!showingArchive) {
+                            Button(onClick = { editorId = 0L }) { Text(context.getString(R.string.add_medicine)) }
                         }
                     }
                     item {
                         OutlinedTextField(medicineSearch, { medicineSearch = it }, Modifier.fillMaxWidth(),
-                            label = { Text(if (showingArchive) "Arşivde ara" else "İlaç ara") },
+                            label = { Text(if (showingArchive) context.getString(R.string.search_archive) else context.getString(R.string.search_medicines)) },
                             singleLine = true, trailingIcon = if (medicineSearch.isNotEmpty()) {
-                                { TextButton(onClick = { medicineSearch = "" }) { Text("Temizle") } }
+                                { TextButton(onClick = { medicineSearch = "" }) { Text(context.getString(R.string.clear)) } }
                             } else null)
                     }
                     val visiblePlans = plans.filter {
@@ -408,9 +419,9 @@ private fun Tracker(
                     }
                     if (visiblePlans.isEmpty()) item {
                         EmptyCard(when {
-                            medicineSearch.isNotBlank() -> "Aramaya uygun ilaç bulunamadı."
-                            showingArchive -> "Arşivde ilaç yok."
-                            else -> "Henüz ilaç programı eklenmedi."
+                            medicineSearch.isNotBlank() -> context.getString(R.string.no_medicines_match_your_search)
+                            showingArchive -> context.getString(R.string.no_archived_medicines)
+                            else -> context.getString(R.string.no_medicine_schedules_yet)
                         })
                     }
                     val pendingByPlan = doses.filter {
@@ -428,16 +439,16 @@ private fun Tracker(
                                 val owner = profiles.firstOrNull { it.id == plan.profileId }?.name ?: continue
                                 val reportDay = plan.reportEnd()?.toEpochDay()
                                 if (reportDay != null && reportDay <= today + 30) {
-                                    val status = if (reportDay < today) "rapor süresi doldu (${dateLabel(reportDay)})"
-                                        else "rapor bitişi ${dateLabel(reportDay)}"
+                                    val status = if (reportDay < today) context.getString(R.string.report_expired, dateLabel(context, reportDay))
+                                        else context.getString(R.string.report_expires, dateLabel(context, reportDay))
                                     add(dayStart(reportDay) to "$owner · ${plan.name} · $status")
                                 }
                                 val balance = balances[plan.id] ?: continue
                                 val shortage = forecastStock(plan, balance, pendingAcrossProfiles[plan.id].orEmpty(),
                                     today, zone)?.firstShort
                                 if (balance <= 0 || shortage != null && shortage.day <= today + 7) {
-                                    val status = if (balance <= 0) "stok yok"
-                                        else "tahmini ilk yetersiz gün ${dateLabel(checkNotNull(shortage).day)}"
+                                    val status = if (balance <= 0) context.getString(R.string.out_of_stock)
+                                        else context.getString(R.string.estimated_first_day_without_enough_stock, dateLabel(context, checkNotNull(shortage).day))
                                     val day = if (balance <= 0) today else checkNotNull(shortage).day
                                     add(dayStart(day) to "$owner · ${plan.name} · $status")
                                 }
@@ -446,7 +457,7 @@ private fun Tracker(
                                 val owner = profiles.firstOrNull { it.id == appointment.profileId }?.name ?: continue
                                 val time = appointment.startsAt(zone)
                                 if (appointment.status == APPOINTMENT_SCHEDULED && time >= now && appointment.day <= today + 30) {
-                                    add(time to "$owner · Randevu · ${appointment.label()} · ${appointment.hospital}")
+                                    add(time to context.getString(R.string.appointment, owner, appointment.label(context), appointment.hospital))
                                 }
                             }
                         }.sortedBy { it.first }
@@ -455,7 +466,7 @@ private fun Tracker(
                                 Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
                                     .clickable(role = Role.Button) { showFamilyAlerts = !showFamilyAlerts }
                                     .padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Text("Aile özeti · ${alerts.size} uyarı", Modifier.weight(1f),
+                                    Text(context.getString(R.string.family_overview_alerts, alerts.size), Modifier.weight(1f),
                                         style = MaterialTheme.typography.titleSmall)
                                     Icon(painterResource(if (showFamilyAlerts) R.drawable.ic_card_collapse else R.drawable.ic_card_expand),
                                         contentDescription = null, modifier = Modifier.size(16.dp))
@@ -476,7 +487,7 @@ private fun Tracker(
                                 verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Row(Modifier.weight(1f).heightIn(min = 48.dp)
-                                        .clickable(role = Role.Button, onClickLabel = if (expanded) "Ayrıntıları daralt" else "Ayrıntıları aç") {
+                                        .clickable(role = Role.Button, onClickLabel = if (expanded) context.getString(R.string.collapse_details) else context.getString(R.string.expand_details)) {
                                             expanded = !expanded
                                         }, verticalAlignment = Alignment.CenterVertically) {
                                         Text(plan.name, Modifier.weight(1f, fill = false),
@@ -485,58 +496,59 @@ private fun Tracker(
                                             contentDescription = null, modifier = Modifier.size(16.dp))
                                     }
                                     if (plan.archived) {
-                                        CardAction(R.drawable.ic_card_restore, "Arşivden çıkar") {
+                                        CardAction(R.drawable.ic_card_restore, context.getString(R.string.unarchive)) {
                                             scope.launch { store.setArchived(plan.id, false) }
                                         }
                                     } else {
-                                        CardAction(R.drawable.ic_card_edit, "Düzenle") { editorId = plan.id }
+                                        CardAction(R.drawable.ic_card_edit, context.getString(R.string.edit)) { editorId = plan.id }
                                         CardAction(if (plan.active) R.drawable.ic_card_pause else R.drawable.ic_card_play,
-                                            if (plan.active) "Duraklat" else "Devam et") {
+                                            if (plan.active) context.getString(R.string.pause) else context.getString(R.string.resume)) {
                                             scope.launch { store.save(plan.copy(active = !plan.active)) }
                                         }
-                                        CardAction(R.drawable.ic_card_archive, "Arşivle") {
+                                        CardAction(R.drawable.ic_card_archive, context.getString(R.string.archive_175)) {
                                             archivePlanId = plan.id
                                         }
                                     }
-                                    CardAction(R.drawable.ic_card_delete, "Sil", MaterialTheme.colorScheme.error) {
+                                    CardAction(R.drawable.ic_card_delete, context.getString(R.string.delete), MaterialTheme.colorScheme.error) {
                                         deletePlanId = plan.id
                                     }
                                 }
-                                val days = if (plan.days == ALL_DAYS) "Her gün" else weekdays.filterIndexed { index, _ ->
+                                val days = if (plan.days == ALL_DAYS) context.getString(R.string.every_day) else weekdays.filterIndexed { index, _ ->
                                     plan.days and (1 shl index) != 0
-                                }.joinToString(", ")
+                                }.joinToString(", ") { context.getString(it) }
                                 val slots = plan.doseSlots()
-                                val timing = if (plan.manualTracking) "Rapor ve stok"
-                                    else if (slots.first() < 0) "Saat bağımsız · günde ${slots.size} kullanım"
-                                    else slots.joinToString(" / ") { timeLabel(it) }
+                                val timing = if (plan.manualTracking) context.getString(R.string.report_and_stock)
+                                    else if (slots.first() < 0) context.getString(R.string.no_fixed_time_daily_doses, slots.size)
+                                    else slots.joinToString(" / ") { timeLabel(context, it) }
                                 Text(listOf(plan.amount, days, timing).filter(String::isNotBlank).joinToString(" · "),
                                     style = MaterialTheme.typography.bodySmall)
                                 if (expanded) {
-                                    plan.usageNote?.let { Text("Kullanım notu · $it", style = MaterialTheme.typography.bodySmall) }
-                                    Text(dateLabel(plan.start) + (plan.end?.let { " – " + dateLabel(it) } ?: " itibarıyla"),
+                                    plan.usageNote?.let { Text(context.getString(R.string.usage_note, it), style = MaterialTheme.typography.bodySmall) }
+                                    Text(plan.end?.let { "\${dateLabel(context, plan.start)} – \${dateLabel(context, it)}" }
+                                        ?: context.getString(R.string.started_on, dateLabel(context, plan.start)),
                                         style = MaterialTheme.typography.bodySmall)
                                 }
-                                if (!plan.active && !plan.archived) Text("Duraklatıldı", color = MaterialTheme.colorScheme.primary,
+                                if (!plan.active && !plan.archived) Text(context.getString(R.string.paused), color = MaterialTheme.colorScheme.primary,
                                     style = MaterialTheme.typography.labelSmall)
                                 if (!plan.archived && plan.end?.let { it < today } == true) {
-                                    Text("Kullanım süresi bitti", color = MaterialTheme.colorScheme.primary,
+                                    Text(context.getString(R.string.treatment_period_ended), color = MaterialTheme.colorScheme.primary,
                                         style = MaterialTheme.typography.labelSmall)
                                 }
                                 plan.reportEnd()?.let { end ->
                                     val remaining = end.toEpochDay() - today
                                     val status = when {
-                                        remaining < 0 -> "Raporun süresi doldu"
-                                        remaining == 0L -> "Rapor bugün bitiyor"
-                                        remaining <= 30 -> "Rapor bitimine $remaining gün kaldı"
-                                        else -> "Raporlu"
+                                        remaining < 0 -> context.getString(R.string.report_expired_186)
+                                        remaining == 0L -> context.getString(R.string.report_expires_today)
+                                        remaining <= 30 -> context.getString(R.string.days_until_report_expires, remaining)
+                                        else -> context.getString(R.string.has_a_report)
                                     }
-                                    Text("$status · ${end.format(calendarFormat)}",
+                                    Text("$status · ${end.localizedDate(context)}",
                                         color = if (remaining <= 30) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                                         style = MaterialTheme.typography.bodySmall)
                                     if (expanded) plan.reportPdfUri?.let { uri ->
                                         TextButton(onClick = {
                                             scope.launch { pdfError = openReportPdf(context, Uri.parse(uri)) }
-                                        }) { Text("Rapor PDF’sini aç") }
+                                        }) { Text(context.getString(R.string.open_report_pdf)) }
                                     }
                                 }
                                 val unit = plan.stockUnit
@@ -546,29 +558,29 @@ private fun Tracker(
                                     val forecast = remember(plan, balance, pending, today, zone) {
                                         if (plan.archived) null else forecastStock(plan, balance, pending, today, zone)
                                     }
-                                    val balanceLabel = if (plan.manualTracking) "Son kayıtlı miktar" else "Kalan"
-                                    Text("$balanceLabel · ${quantityLabel(balance.coerceAtLeast(0))} $unit" +
-                                        if (balance < 0) " · Açık ${quantityLabel(-balance)} $unit" else "",
+                                    val balanceLabel = if (plan.manualTracking) context.getString(R.string.last_recorded_quantity) else context.getString(R.string.remaining)
+                                    Text("$balanceLabel · ${quantityLabel(balance.coerceAtLeast(0))} ${stockUnitLabel(context, unit)}" +
+                                        if (balance < 0) context.getString(R.string.short_by, quantityLabel(-balance), stockUnitLabel(context, unit)) else "",
                                         color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
                                     if (expanded) {
                                         if (plan.manualTracking) plan.stockCheckedAt?.let {
                                             val day = Instant.ofEpochMilli(it).atZone(zone).toLocalDate().toEpochDay()
-                                            Text("Stok kaydı · ${dateLabel(day)}")
+                                            Text(context.getString(R.string.stock_recorded, dateLabel(context, day)))
                                         }
                                         forecast?.lastCovered?.let {
-                                            Text("Son tam ${if (plan.manualTracking) "gün" else "doz"} (tahmini) · " +
-                                                dateLabel(it.day) + if (plan.manualTracking) "" else ", ${timeLabel(it.minute)}")
+                                            Text(if (plan.manualTracking) context.getString(R.string.last_covered_day, dateLabel(context, it.day))
+                                                else context.getString(R.string.last_covered_dose, dateLabel(context, it.day), timeLabel(context, it.minute)))
                                         }
                                         forecast?.firstShort?.let {
-                                            Text("İlk yetersiz ${if (plan.manualTracking) "gün" else "doz"} (tahmini) · " +
-                                                dateLabel(it.day) + if (plan.manualTracking) "" else ", ${timeLabel(it.minute)}")
+                                            Text(if (plan.manualTracking) context.getString(R.string.short_day, dateLabel(context, it.day))
+                                                else context.getString(R.string.short_dose, dateLabel(context, it.day), timeLabel(context, it.minute)))
                                         }
                                         if (forecast != null && forecast.lastCovered == null && forecast.firstShort == null) {
-                                            Text("Stok programın sonuna kadar yeterli.")
+                                            Text(context.getString(R.string.stock_will_last_through_the_end_of))
                                         }
                                         if (!plan.archived) FlowRow {
-                                            TextButton(onClick = { boxPlanId = plan.id }) { Text("Yeni kutuya başla") }
-                                            TextButton(onClick = { stockCorrectionId = plan.id }) { Text("Kalan miktarı düzelt") }
+                                            TextButton(onClick = { boxPlanId = plan.id }) { Text(context.getString(R.string.start_a_new_pack)) }
+                                            TextButton(onClick = { stockCorrectionId = plan.id }) { Text(context.getString(R.string.correct_remaining_stock)) }
                                         }
                                     }
                                 }
@@ -578,14 +590,15 @@ private fun Tracker(
                 }
                 2 -> {
                     val history = doses.filter { it.state != PENDING }
-                    if (history.isEmpty()) item { EmptyCard("Henüz tamamlanmış doz kaydı yok.") }
+                    if (history.isEmpty()) item { EmptyCard(context.getString(R.string.no_completed_dose_records_yet)) }
                     items(history, key = { it.id }) { dose ->
                         DoseCard(dose, showDate = true) {
-                            TextButton(onClick = { correction = dose }) { Text("Kaydı düzelt") }
+                            TextButton(onClick = { correction = dose }) { Text(context.getString(R.string.correct_record)) }
                         }
                     }
                 }
                 3 -> appointmentItems(
+                    context,
                     appointments, now, appointmentNotifications, exact,
                     edit = { appointmentEditorId = it.id },
                     share = { shareAppointmentId = it.id },
@@ -614,14 +627,20 @@ private fun Tracker(
         importedAppointment = draft
         appointmentEditorId = 0L
     }
+    if (privacyDialog) AlertDialog(
+        onDismissRequest = { privacyDialog = false },
+        title = { Text(context.getString(R.string.privacy_title)) },
+        text = { Text(context.getString(R.string.privacy_body), Modifier.verticalScroll(rememberScrollState())) },
+        confirmButton = { TextButton(onClick = { privacyDialog = false }) { Text(context.getString(R.string.close)) } }
+    )
     profileNameEditorId?.let { id ->
         val creating = id == -1L
         val currentProfile = profiles.firstOrNull { it.id == id }
         var name by rememberSaveable(id) { mutableStateOf(currentProfile?.name.orEmpty()) }
         val cleanName = name.trim()
         AlertDialog(onDismissRequest = { profileNameEditorId = null },
-            title = { Text(if (creating) "Aile bireyi ekle" else "Profil adını düzenle") },
-            text = { OutlinedTextField(name, { name = it }, label = { Text("Profil adı") }, singleLine = true) },
+            title = { Text(if (creating) context.getString(R.string.add_family_member) else context.getString(R.string.edit_profile_name)) },
+            text = { OutlinedTextField(name, { name = it }, label = { Text(context.getString(R.string.profile_name)) }, singleLine = true) },
             confirmButton = {
                 TextButton(enabled = cleanName.isNotEmpty() && profiles.none {
                         it.id != id && it.name.equals(cleanName, ignoreCase = true)
@@ -634,9 +653,9 @@ private fun Tracker(
                                 if (tab != 3) tab = 1
                             } else store.renameProfile(id, cleanName)
                         }
-                    }) { Text(if (creating) "Profili ekle" else "Kaydet") }
+                    }) { Text(if (creating) context.getString(R.string.add_profile) else context.getString(R.string.save)) }
             },
-            dismissButton = { TextButton(onClick = { profileNameEditorId = null }) { Text("Vazgeç") } })
+            dismissButton = { TextButton(onClick = { profileNameEditorId = null }) { Text(context.getString(R.string.cancel)) } })
     }
     val editingAppointment = appointments.firstOrNull { it.id == appointmentEditorId }
     val owner = profiles.firstOrNull { it.id == profileId }
@@ -662,9 +681,9 @@ private fun Tracker(
         }
     }
     pdfError?.let { message ->
-        AlertDialog(onDismissRequest = { pdfError = null }, title = { Text("Rapor PDF’si açılamadı") },
+        AlertDialog(onDismissRequest = { pdfError = null }, title = { Text(context.getString(R.string.could_not_open_report_pdf)) },
             text = { Text(message) },
-            confirmButton = { TextButton(onClick = { pdfError = null }) { Text("Tamam") } })
+            confirmButton = { TextButton(onClick = { pdfError = null }) { Text(context.getString(R.string.ok)) } })
     }
     plans.firstOrNull { it.id == boxPlanId }?.let { plan ->
         OpenBoxDialog(plan, close = { boxPlanId = null }) { quantity ->
@@ -684,63 +703,63 @@ private fun Tracker(
     plans.firstOrNull { it.id == archivePlanId && !it.archived }?.let { plan ->
         AlertDialog(
             onDismissRequest = { archivePlanId = null },
-            title = { Text("İlaç arşivlensin mi?") },
+            title = { Text(context.getString(R.string.archive_medicine)) },
             text = {
-                Text("“${plan.name}” İlaçlarım listesinden kaldırılacak ve hatırlatmaları duracak. " +
-                    "Doz geçmişi, kutu ve rapor bilgileri korunacak. İlacı Arşiv’den geri getirebilirsin.")
+                Text(context.getString(R.string.will_be_removed_from_my_medicines_and, plan.name) +
+                    context.getString(R.string.dose_history_stock_and_report_details_will))
             },
             confirmButton = {
                 TextButton(onClick = {
                     archivePlanId = null
                     scope.launch { store.setArchived(plan.id, true) }
-                }) { Text("Arşive taşı") }
+                }) { Text(context.getString(R.string.move_to_archive)) }
             },
             dismissButton = {
-                TextButton(onClick = { archivePlanId = null }) { Text("Vazgeç") }
+                TextButton(onClick = { archivePlanId = null }) { Text(context.getString(R.string.cancel)) }
             }
         )
     }
     plans.firstOrNull { it.id == deletePlanId }?.let { plan ->
         AlertDialog(
             onDismissRequest = { deletePlanId = null },
-            title = { Text("İlaç kalıcı olarak silinsin mi?") },
+            title = { Text(context.getString(R.string.permanently_delete_medicine)) },
             text = {
-                Text("“${plan.name}” ile birlikte doz geçmişi, kutu ve rapor bilgileri silinecek. " +
-                    "Hatırlatmalar iptal edilecek. Bu işlem geri alınamaz.")
+                Text(context.getString(R.string.and_its_dose_history_stock_and_report, plan.name) +
+                    context.getString(R.string.reminders_will_stop_this_action_is_permanent))
             },
             confirmButton = {
                 TextButton(onClick = {
                     deletePlanId = null
                     scope.launch { store.delete(plan.id) }
-                }) { Text("Kalıcı olarak sil", color = MaterialTheme.colorScheme.error) }
+                }) { Text(context.getString(R.string.delete_permanently), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
-                TextButton(onClick = { deletePlanId = null }) { Text("Vazgeç") }
+                TextButton(onClick = { deletePlanId = null }) { Text(context.getString(R.string.cancel)) }
             }
         )
     }
     correction?.let { dose ->
-        AlertDialog(onDismissRequest = { correction = null }, title = { Text("Doz kaydını düzelt") },
+        AlertDialog(onDismissRequest = { correction = null }, title = { Text(context.getString(R.string.correct_dose_record)) },
             text = {
                 Column {
-                    Text("${dose.name} · ${dateLabel(dose.day)} · ${timeLabel(dose.minute)}")
+                    Text("${dose.name} · ${dateLabel(context, dose.day)} · ${timeLabel(context, dose.minute)}")
                     if (dose.recordedAt != null) TextButton(onClick = {
                         correction = null
                         scope.launch { store.act(dose.id, dose.revision, UNDO, correction = true) }
-                    }) { Text("İşaretlemeyi geri al") }
+                    }) { Text(context.getString(R.string.undo_dose_status)) }
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
                     correction = null
                     scope.launch { store.act(dose.id, dose.revision, TAKEN, correction = true) }
-                }) { Text("Aldım") }
+                }) { Text(context.getString(R.string.take)) }
             },
             dismissButton = {
                 TextButton(onClick = {
                     correction = null
                     scope.launch { store.act(dose.id, dose.revision, SKIPPED, correction = true) }
-                }) { Text("Atladım") }
+                }) { Text(context.getString(R.string.i_skipped_it)) }
             })
     }
 }
@@ -761,25 +780,26 @@ private fun CardAction(@DrawableRes icon: Int, label: String, tint: Color = Mate
 @Composable
 private fun DoseCard(dose: Dose, showDate: Boolean, usageNote: String? = null, lowStock: Boolean = false,
     actions: @Composable () -> Unit) {
+    val context = LocalContext.current
     OutlinedCard(Modifier.fillMaxWidth(), colors = doseCardColors(lowStock)) {
         Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            val date = if (showDate) "${dateLabel(dose.day)} · " else ""
+            val date = if (showDate) "${dateLabel(context, dose.day)} · " else ""
             val status = when (dose.state) {
-                TAKEN -> "Alındı"
-                SKIPPED -> "Atlandı"
-                MISSED -> "Yanıtsız"
-                else -> dose.snooze?.let { "Ertelendi · ${localTimeLabel(it)}" } ?: "Bekliyor"
+                TAKEN -> context.getString(R.string.taken)
+                SKIPPED -> context.getString(R.string.skipped)
+                MISSED -> context.getString(R.string.unanswered)
+                else -> dose.snooze?.let { context.getString(R.string.snoozed, localTimeLabel(it)) } ?: context.getString(R.string.pending)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(dose.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                 Text(status, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
             }
-            Text("$date${timeLabel(dose.minute)} · ${dose.amount}" +
-                (dose.recordedAt?.let { " · Kayıt ${localTimeLabel(it)}" } ?: ""),
+            Text("$date${timeLabel(context, dose.minute)} · ${dose.amount}" +
+                (dose.recordedAt?.let { context.getString(R.string.recorded_at, localTimeLabel(it)) } ?: ""),
                 style = MaterialTheme.typography.bodySmall)
-            usageNote?.let { Text("Kullanım notu · $it", style = MaterialTheme.typography.bodySmall) }
-            if (lowStock) Text("Stok azalıyor", style = MaterialTheme.typography.labelSmall)
+            usageNote?.let { Text(context.getString(R.string.usage_note, it), style = MaterialTheme.typography.bodySmall) }
+            if (lowStock) Text(context.getString(R.string.stock_running_low), style = MaterialTheme.typography.labelSmall)
             actions()
         }
     }
@@ -850,19 +870,19 @@ private fun PlanEditor(plan: Plan?, profileId: Long, close: () -> Unit, save: su
         reportMonths?.let { months -> LocalDate.ofEpochDay(day).plusMonths(months.toLong()) }
     }
     val error = when {
-        name.isBlank() -> "İlaç adını gir."
-        !manualTracking && unit == null && amount.isBlank() -> "Her kullanım için dozu gir."
-        unit != null && box == null -> "Kutudaki miktarı geçerli bir sayı olarak gir."
+        name.isBlank() -> context.getString(R.string.enter_the_medicine_name)
+        !manualTracking && unit == null && amount.isBlank() -> context.getString(R.string.enter_the_amount_per_dose)
+        unit != null && box == null -> context.getString(R.string.enter_a_valid_pack_quantity)
         unit != null && doseQuantity == null && (!manualTracking || doseText.isNotBlank()) ->
-            if (manualTracking) "Günlük toplam dozu geçerli bir sayı olarak gir." else "Her kullanımda alınan miktarı gir."
+            if (manualTracking) context.getString(R.string.enter_a_valid_daily_total) else context.getString(R.string.enter_the_amount_taken_each_time)
         enablingStock && (initial == null || box == null || initial > box) ->
-            "Eldeki miktar sıfır ile kutudaki miktar arasında olmalı."
-        days == 0 -> "Her gün kutusunu işaretle veya en az bir gün seç."
-        !manualTracking && flexible && dailyCount == 0 -> "Günlük kullanım sayısını 1 ile 24 arasında gir."
-        !manualTracking && !flexible && minutes.isEmpty() -> "En az bir hatırlatma saati ekle."
-        end?.let { it < start } == true -> "Bitiş tarihi başlangıçtan önce olamaz."
-        reported && reportStart == null -> "Rapor başlangıç tarihini seç."
-        reported && reportMonths == null -> "Rapor süresini seç."
+            context.getString(R.string.the_amount_on_hand_must_be_between)
+        days == 0 -> context.getString(R.string.select_every_day_or_at_least_one)
+        !manualTracking && flexible && dailyCount == 0 -> context.getString(R.string.enter_between_1_and_24_doses_per)
+        !manualTracking && !flexible && minutes.isEmpty() -> context.getString(R.string.add_at_least_one_reminder_time)
+        end?.let { it < start } == true -> context.getString(R.string.the_end_date_cannot_be_before_the)
+        reported && reportStart == null -> context.getString(R.string.select_the_report_start_date)
+        reported && reportMonths == null -> context.getString(R.string.select_the_report_duration)
         else -> null
     }
 
@@ -874,16 +894,16 @@ private fun PlanEditor(plan: Plan?, profileId: Long, close: () -> Unit, save: su
     }
 
     AlertDialog(onDismissRequest = { if (!saving) close() },
-        title = { Text(if (plan == null) "İlaç ekle" else "Programı düzenle") },
+        title = { Text(if (plan == null) context.getString(R.string.add_medicine) else context.getString(R.string.edit_schedule)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(name, { name = it }, label = { Text("İlaç adı") }, singleLine = true)
+                OutlinedTextField(name, { name = it }, label = { Text(context.getString(R.string.medicine_name)) }, singleLine = true)
                 Row(verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(
                         value = manualTracking, role = Role.Checkbox, onValueChange = { manualTracking = it })) {
                     Checkbox(checked = manualTracking, onCheckedChange = null)
                     Spacer(Modifier.width(8.dp))
-                    Text("Sadece rapor ve stok takibi")
+                    Text(context.getString(R.string.track_reports_and_stock_only))
                 }
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(
@@ -893,57 +913,57 @@ private fun PlanEditor(plan: Plan?, profileId: Long, close: () -> Unit, save: su
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Checkbox(checked = reported, onCheckedChange = null)
-                    Text("Raporlu")
+                    Text(context.getString(R.string.has_a_report))
                 }
                 Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
                     .toggleable(continuousUse ?: reported, role = Role.Checkbox, onValueChange = { continuousUse = it }),
                     verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = continuousUse ?: reported, onCheckedChange = null)
                     Spacer(Modifier.width(8.dp))
-                    Text("Sürekli kullanılan ilaç")
+                    Text(context.getString(R.string.long_term_medicine))
                 }
                 if (reported) {
                     TextButton(onClick = {
                         selectDate(reportStart ?: LocalDate.now().toEpochDay()) { reportStart = it }
                     }) {
-                        Text(reportStart?.let { "Rapor başlangıcı · ${dateLabel(it)}" } ?: "Rapor başlangıcını seç")
+                        Text(reportStart?.let { context.getString(R.string.report_starts, dateLabel(context, it)) } ?: context.getString(R.string.select_report_start_date))
                     }
-                    Text("Rapor süresi")
+                    Text(context.getString(R.string.report_duration))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         reportPeriods.forEach { (months, label) ->
                             FilterChip(selected = reportMonths == months,
-                                onClick = { reportMonths = months }, label = { Text(label) })
+                                onClick = { reportMonths = months }, label = { Text(context.getString(label)) })
                         }
                     }
-                    reportEnd?.let { Text("Rapor bitişi · ${it.format(calendarFormat)}") }
+                    reportEnd?.let { Text(context.getString(R.string.report_expires_250, it.localizedDate(context))) }
                     FlowRow {
                         TextButton(onClick = {
                             try {
                                 pickPdf.launch(arrayOf(PDF_TYPE))
                             } catch (_: ActivityNotFoundException) {
-                                pdfError = "Bu telefonda Android dosya seçicisi açılamadı."
+                                pdfError = context.getString(R.string.the_android_file_picker_could_not_open)
                             }
-                        }) { Text(if (reportPdfUri == null) "Rapor PDF’si seç" else "Rapor PDF’sini değiştir") }
+                        }) { Text(if (reportPdfUri == null) context.getString(R.string.choose_report_pdf) else context.getString(R.string.replace_report_pdf)) }
                         if (reportPdfUri != null) TextButton(onClick = {
                             reportPdfUri = null
                             pdfPicked = false
                             pdfError = null
-                        }) { Text("PDF bağlantısını kaldır") }
+                        }) { Text(context.getString(R.string.remove_pdf_link)) }
                     }
                 }
                 if (plan?.stockUnit == null) {
                     Box {
                         TextButton(onClick = { unitMenu = true }) {
-                            Text(unit?.let { "Kutu takibi · $it" } ?: "Kutu takibi ekle")
+                            Text(unit?.let { context.getString(R.string.stock_tracking, stockUnitLabel(context, it)) } ?: context.getString(R.string.enable_stock_tracking))
                         }
                         DropdownMenu(expanded = unitMenu, onDismissRequest = { unitMenu = false }) {
                             stockUnits.forEach { choice ->
-                                DropdownMenuItem(text = { Text(choice) }, onClick = {
+                                DropdownMenuItem(text = { Text(stockUnitLabel(context, choice)) }, onClick = {
                                     stockUnit = choice
                                     unitMenu = false
                                 })
                             }
-                            if (unit != null) DropdownMenuItem(text = { Text("Kutu takibini kaldır") }, onClick = {
+                            if (unit != null) DropdownMenuItem(text = { Text(context.getString(R.string.disable_stock_tracking)) }, onClick = {
                                 stockUnit = null
                                 unitMenu = false
                             })
@@ -951,23 +971,23 @@ private fun PlanEditor(plan: Plan?, profileId: Long, close: () -> Unit, save: su
                     }
                 }
                 if (unit == null && !manualTracking) {
-                    OutlinedTextField(amount, { amount = it }, label = { Text("Doz (ör. 1 tablet)") }, singleLine = true)
+                    OutlinedTextField(amount, { amount = it }, label = { Text(context.getString(R.string.dose_e_g_1_tablet)) }, singleLine = true)
                 } else if (unit != null) {
-                    QuantityField(boxText, { boxText = it }, "Kutudaki miktar ($unit)", unit)
+                    QuantityField(boxText, { boxText = it }, context.getString(R.string.pack_quantity, stockUnitLabel(context, unit)), unit)
                     if (enablingStock) {
-                        QuantityField(initialText, { initialText = it }, "Eldeki miktar ($unit)", unit,
-                            placeholder = "Boş bırakırsan tam kutu")
+                        QuantityField(initialText, { initialText = it }, context.getString(R.string.amount_on_hand, stockUnitLabel(context, unit)), unit,
+                            placeholder = context.getString(R.string.leave_blank_for_a_full_pack))
                     }
-                    val doseLabel = if (manualTracking) "Günlük toplam doz ($unit)" else "Her kullanımda ($unit)"
+                    val doseLabel = if (manualTracking) context.getString(R.string.daily_total, stockUnitLabel(context, unit)) else context.getString(R.string.per_dose, stockUnitLabel(context, unit))
                     QuantityField(doseText, { doseText = it }, doseLabel, unit)
                     if (manualTracking) {
-                        Text("Bitiş tahmini için kullanım günlerindeki toplam miktarı gir.",
+                        Text(context.getString(R.string.enter_the_total_amount_taken_on_each),
                             style = MaterialTheme.typography.bodySmall)
                     } else if (doseQuantity != null && dailyCount > 0) {
-                        Text("Kullanım günü toplamı · ${quantityLabel(doseQuantity * dailyCount)} $unit")
+                        Text(context.getString(R.string.total_per_use_day, quantityLabel(doseQuantity * dailyCount), stockUnitLabel(context, unit)))
                     }
                 }
-                Text("Kullanım günleri")
+                Text(context.getString(R.string.days_of_use))
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(
                         value = days == ALL_DAYS,
@@ -978,39 +998,39 @@ private fun PlanEditor(plan: Plan?, profileId: Long, close: () -> Unit, save: su
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Checkbox(checked = days == ALL_DAYS, onCheckedChange = null)
-                    Text("Her gün")
+                    Text(context.getString(R.string.every_day))
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     weekdays.forEachIndexed { index, day ->
                         val bit = 1 shl index
-                        FilterChip(selected = days and bit != 0, onClick = { days = days xor bit }, label = { Text(day) })
+                        FilterChip(selected = days and bit != 0, onClick = { days = days xor bit }, label = { Text(context.getString(day)) })
                     }
                 }
                 OutlinedTextField(usageNote, { usageNote = it }, modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Kullanım notu (isteğe bağlı)") },
-                    placeholder = { Text("Ör. tok karnına veya yatmadan önce") }, maxLines = 3)
+                    label = { Text(context.getString(R.string.usage_note_optional)) },
+                    placeholder = { Text(context.getString(R.string.e_g_with_food_or_before_bed)) }, maxLines = 3)
                 if (!manualTracking) Row(verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(
                         value = flexible, role = Role.Checkbox, onValueChange = { flexible = it })) {
                     Checkbox(checked = flexible, onCheckedChange = null)
                     Spacer(Modifier.width(8.dp))
-                    Text("Saat bağımsız takip")
+                    Text(context.getString(R.string.track_without_fixed_times))
                 }
                 if (!manualTracking && plan != null && !plan.manualTracking && existingFlexible != flexible) {
-                    Text("Yeni saat düzeni yarından itibaren geçerli olur.", style = MaterialTheme.typography.bodySmall)
+                    Text(context.getString(R.string.the_new_schedule_starts_tomorrow), style = MaterialTheme.typography.bodySmall)
                 }
                 if (!manualTracking && flexible) {
                     OutlinedTextField(flexibleCount, { flexibleCount = it }, modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Günlük kullanım sayısı") }, singleLine = true,
+                        label = { Text(context.getString(R.string.doses_per_day)) }, singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
-                    Text("Dozlar Bugün ekranında görünür. Saatli bildirim gönderilmez.",
+                    Text(context.getString(R.string.doses_appear_in_today_timed_notifications_are),
                         style = MaterialTheme.typography.bodySmall)
                 } else if (!manualTracking) {
-                    Text("Hatırlatma saatleri")
+                    Text(context.getString(R.string.reminder_times))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         minutes.forEach { minute ->
                             OutlinedButton(onClick = { times = minutes.minus(minute).joinToString(",") }) {
-                                Text("${timeLabel(minute)} ×")
+                                Text("${timeLabel(context, minute)} ×")
                             }
                         }
                     }
@@ -1018,17 +1038,17 @@ private fun PlanEditor(plan: Plan?, profileId: Long, close: () -> Unit, save: su
                         TimePickerDialog(context, { _, hour, minute ->
                             times = (minutes + (hour * 60 + minute)).distinct().sorted().joinToString(",")
                         }, 8, 0, true).show()
-                    }) { Text("Saat ekle") }
+                    }) { Text(context.getString(R.string.add_time)) }
                 }
-                TextButton(onClick = { selectDate(start) { start = it } }) { Text("Başlangıç · ${dateLabel(start)}") }
+                TextButton(onClick = { selectDate(start) { start = it } }) { Text(context.getString(R.string.start, dateLabel(context, start))) }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = { selectDate(end ?: start) { end = it } }) {
-                        Text(end?.let { "Bitiş · ${dateLabel(it)}" } ?: "Bitiş tarihi ekle")
+                        Text(end?.let { context.getString(R.string.end, dateLabel(context, it)) } ?: context.getString(R.string.add_end_date))
                     }
-                    if (end != null) TextButton(onClick = { end = null }) { Text("Kaldır") }
+                    if (end != null) TextButton(onClick = { end = null }) { Text(context.getString(R.string.remove)) }
                 }
                 if (end?.let { it < start } == true) {
-                    Text("Bitiş tarihi başlangıçtan önce olamaz.", color = MaterialTheme.colorScheme.error)
+                    Text(context.getString(R.string.the_end_date_cannot_be_before_the), color = MaterialTheme.colorScheme.error)
                 }
             }
         },
@@ -1046,7 +1066,7 @@ private fun PlanEditor(plan: Plan?, profileId: Long, close: () -> Unit, save: su
                     if (error == null) {
                         saving = true
                         val doseLabel = if (unit != null && doseQuantity != null) {
-                            "${quantityLabel(doseQuantity)} $unit" + if (manualTracking) " / kullanım günü" else ""
+                            "${quantityLabel(doseQuantity)} $unit" + if (manualTracking) context.getString(R.string.per_use_day) else ""
                         } else if (manualTracking) "" else amount.trim()
                         val slots = when {
                             manualTracking -> listOf(-1)
@@ -1064,19 +1084,19 @@ private fun PlanEditor(plan: Plan?, profileId: Long, close: () -> Unit, save: su
                         scope.launch {
                             if (!save(updated, initial, reported && pdfPicked)) {
                                 saving = false
-                                pdfError = "PDF erişimi kaydedilemedi. Dosyayı yeniden seç veya bağlantıyı kaldır."
+                                pdfError = context.getString(R.string.could_not_save_pdf_access_select_the)
                             }
                         }
                     }
-                }) { Text("Kaydet") }
+                }) { Text(context.getString(R.string.save)) }
             }
         },
-        dismissButton = { TextButton(enabled = !saving, onClick = close) { Text("Vazgeç") } }
+        dismissButton = { TextButton(enabled = !saving, onClick = close) { Text(context.getString(R.string.cancel)) } }
     )
 }
 
 private suspend fun openReportPdf(context: Context, uri: Uri): String? {
-    val unavailable = "Dosyaya erişilemiyor. İlaç kaydını düzenleyip PDF’yi yeniden seç."
+    val unavailable = context.getString(R.string.the_file_is_unavailable_edit_the_medicine)
     try {
         val readable = withContext(Dispatchers.IO) {
             context.contentResolver.openFileDescriptor(uri, "r")?.use { true } ?: false
@@ -1091,7 +1111,7 @@ private suspend fun openReportPdf(context: Context, uri: Uri): String? {
     } catch (_: SecurityException) {
         return unavailable
     } catch (_: ActivityNotFoundException) {
-        return "Telefonda PDF açabilen bir uygulama bulunamadı."
+        return context.getString(R.string.no_pdf_viewer_was_found_on_this)
     }
 }
 
@@ -1107,25 +1127,26 @@ private fun QuantityField(
 
 @Composable
 private fun OpenBoxDialog(plan: Plan, balance: Long? = null, close: () -> Unit, open: (Long) -> Unit) {
+    val context = LocalContext.current
     val unit = checkNotNull(plan.stockUnit)
     val correcting = balance != null
     var text by rememberSaveable(plan.id, correcting) {
         mutableStateOf((balance?.coerceAtLeast(0) ?: plan.boxQuantity)?.let(::quantityLabel).orEmpty())
     }
     val quantity = parseQuantity(text, unit)?.takeIf { correcting || it > 0 }
-    val title = if (correcting) "Kalan miktarı düzelt" else "Yeni kutuya başla"
+    val title = if (correcting) context.getString(R.string.correct_remaining_stock) else context.getString(R.string.start_a_new_pack)
     AlertDialog(onDismissRequest = close, title = { Text(title) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(plan.name)
-                val label = if (correcting) "Şu an elindeki miktar ($unit)" else "Stoğa eklenecek miktar ($unit)"
+                val label = if (correcting) context.getString(R.string.amount_currently_on_hand, stockUnitLabel(context, unit)) else context.getString(R.string.amount_to_add, stockUnitLabel(context, unit))
                 QuantityField(text, { text = it }, label, unit)
             }
         },
         confirmButton = {
             TextButton(enabled = quantity != null, onClick = { quantity?.let(open) }) {
-                Text(if (correcting) "Miktarı kaydet" else "Stoğa ekle")
+                Text(if (correcting) context.getString(R.string.save_quantity) else context.getString(R.string.add_to_stock))
             }
         },
-        dismissButton = { TextButton(onClick = close) { Text("Vazgeç") } })
+        dismissButton = { TextButton(onClick = close) { Text(context.getString(R.string.cancel)) } })
 }

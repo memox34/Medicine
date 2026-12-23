@@ -14,10 +14,8 @@ import java.time.*
 @Entity
 data class FamilyProfile(@PrimaryKey(autoGenerate = true) val id: Long = 0, val name: String)
 
-internal const val DEFAULT_PROFILE_NAME = "Ben"
-
-internal fun List<FamilyProfile>.withPersonalProfile(): List<FamilyProfile> {
-    val personal = firstOrNull { it.id == 0L } ?: FamilyProfile(name = DEFAULT_PROFILE_NAME)
+internal fun List<FamilyProfile>.withPersonalProfile(context: Context): List<FamilyProfile> {
+    val personal = firstOrNull { it.id == 0L } ?: FamilyProfile(name = context.getString(R.string.me))
     return listOf(personal) + filter { it.id != 0L }
 }
 
@@ -442,7 +440,7 @@ class DoseStore private constructor(private val context: Context) {
                 if (reminder <= now) due = due or flag else next = minOf(next, reminder)
             }
             if (due != 0) {
-                val owner = dao.profile(appointment.profileId)?.name ?: DEFAULT_PROFILE_NAME
+                val owner = dao.profile(appointment.profileId)?.name ?: context.getString(R.string.me)
                 if (Reminders.showAppointment(context, appointment, owner)) {
                     dao.updateAppointment(appointment.copy(sentMask = appointment.sentMask or due))
                 }

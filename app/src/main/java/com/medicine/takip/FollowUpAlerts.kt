@@ -34,7 +34,7 @@ internal object FollowUpAlerts {
         val reports = prefs.getBoolean(REPORT, false)
         if (!stock && !reports) return
         val manager = context.getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(NotificationChannel(CHANNEL, "Stok ve rapor uyarıları",
+        manager.createNotificationChannel(NotificationChannel(CHANNEL, context.getString(R.string.stock_and_report_alerts),
             NotificationManager.IMPORTANCE_DEFAULT))
         val enabled = manager.areNotificationsEnabled() &&
             manager.getNotificationChannel(CHANNEL).importance != NotificationManager.IMPORTANCE_NONE
@@ -52,15 +52,15 @@ internal object FollowUpAlerts {
         }
 
         for (plan in dao.alertPlans()) {
-            val owner = dao.profile(plan.profileId)?.name ?: DEFAULT_PROFILE_NAME
+            val owner = dao.profile(plan.profileId)?.name ?: context.getString(R.string.me)
             val reportDay = plan.reportEnd()?.toEpochDay()
             val reportKey = "report_${plan.id}"
             val reportRemaining = reportDay?.minus(today)
             if (reports && enabled && reportDay != null && reportRemaining != null && reportRemaining in 0L..15L &&
                 prefs.getLong(reportKey, Long.MIN_VALUE) != reportDay) {
-                notify(reportKey, "$owner · Rapor bitişi",
-                    if (reportRemaining == 0L) "${plan.name} raporu bugün bitiyor"
-                    else "${plan.name} raporunun bitimine $reportRemaining gün kaldı")
+                notify(reportKey, context.getString(R.string.report_expiry, owner),
+                    if (reportRemaining == 0L) context.getString(R.string.the_report_for_expires_today, plan.name)
+                    else context.getString(R.string.the_report_for_expires_in_days, plan.name, reportRemaining))
                 prefs.edit().putLong(reportKey, reportDay).apply()
             }
             val balance = balances[plan.id] ?: continue
@@ -70,9 +70,9 @@ internal object FollowUpAlerts {
             if (!low) {
                 if (prefs.contains(key)) prefs.edit().remove(key).apply()
             } else if (enabled && !prefs.getBoolean(key, false)) {
-                notify(key, "$owner · Stok uyarısı",
-                    if (balance <= 0) "${plan.name} için kayıtlı stok kalmadı"
-                    else "${plan.name} stoku önümüzdeki 7 gün içinde yetersiz kalabilir")
+                notify(key, context.getString(R.string.stock_alert, owner),
+                    if (balance <= 0) context.getString(R.string.no_stock_is_recorded_for, plan.name)
+                    else context.getString(R.string.stock_for_may_run_low_within_7, plan.name))
                 prefs.edit().putBoolean(key, true).apply()
             }
         }
@@ -85,19 +85,19 @@ internal fun FollowUpSettings(close: () -> Unit, changed: () -> Unit) {
     val prefs = remember { context.getSharedPreferences(FOLLOW_UP_PREFS, Context.MODE_PRIVATE) }
     var stock by remember { mutableStateOf(prefs.getBoolean(STOCK, false)) }
     var reports by remember { mutableStateOf(prefs.getBoolean(REPORT, false)) }
-    AlertDialog(onDismissRequest = close, title = { Text("Stok ve rapor uyarıları") },
+    AlertDialog(onDismissRequest = close, title = { Text(context.getString(R.string.stock_and_report_alerts)) },
         text = {
             Column {
-                FilterChip(selected = stock, onClick = { stock = !stock }, label = { Text("Stok · 7 gün kala") })
-                FilterChip(selected = reports, onClick = { reports = !reports }, label = { Text("Rapor · 15 gün kala") })
-                Text("Uyarılar telefonun bildirim ayarına bağlıdır.")
+                FilterChip(selected = stock, onClick = { stock = !stock }, label = { Text(context.getString(R.string.stock_7_days_before)) })
+                FilterChip(selected = reports, onClick = { reports = !reports }, label = { Text(context.getString(R.string.report_15_days_before)) })
+                Text(context.getString(R.string.alerts_follow_your_phone_s_notification_settings))
             }
         },
         confirmButton = {
             TextButton(onClick = {
                 prefs.edit().putBoolean(STOCK, stock).putBoolean(REPORT, reports).apply()
                 changed()
-            }) { Text("Kaydet") }
+            }) { Text(context.getString(R.string.save)) }
         },
-        dismissButton = { TextButton(onClick = close) { Text("Vazgeç") } })
+        dismissButton = { TextButton(onClick = close) { Text(context.getString(R.string.cancel)) } })
 }

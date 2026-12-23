@@ -3,6 +3,7 @@ package com.medicine.takip
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.*
@@ -22,7 +23,6 @@ import androidx.room.Entity
 import androidx.room.PrimaryKey
 import java.time.*
 import java.time.format.DateTimeFormatter
-import java.util.Locale
 
 internal const val APPOINTMENT_SCHEDULED = "scheduled"
 private const val APPOINTMENT_COMPLETED = "completed"
@@ -30,10 +30,9 @@ private const val APPOINTMENT_CANCELED = "canceled"
 private const val DAY_BEFORE = 1
 private const val TWO_HOURS_BEFORE = 2
 internal val appointmentReminders = listOf(DAY_BEFORE to 1440, TWO_HOURS_BEFORE to 120)
-private val reminderLabels = listOf(DAY_BEFORE to "1 gün önce", TWO_HOURS_BEFORE to "2 saat önce")
-private val statusLabels = listOf(APPOINTMENT_SCHEDULED to "Planlandı",
-    APPOINTMENT_COMPLETED to "Tamamlandı", APPOINTMENT_CANCELED to "İptal edildi")
-private val appointmentDateFormat = DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.forLanguageTag("tr"))
+private val reminderLabels = listOf(DAY_BEFORE to R.string.label_1_day_before, TWO_HOURS_BEFORE to R.string.label_2_hours_before)
+private val statusLabels = listOf(APPOINTMENT_SCHEDULED to R.string.scheduled,
+    APPOINTMENT_COMPLETED to R.string.completed, APPOINTMENT_CANCELED to R.string.canceled)
 private val appointmentTimeFormat = DateTimeFormatter.ofPattern("HH:mm")
 
 @Entity
@@ -53,26 +52,27 @@ data class Appointment(
     fun startsAt(zone: ZoneId): Long = LocalDate.ofEpochDay(day).atStartOfDay()
         .plusMinutes(minute.toLong()).atZone(zone).toInstant().toEpochMilli()
 
-    fun label(): String = "${appointmentDate(day)} · ${appointmentTime(minute)}"
+    fun label(context: Context): String = "${appointmentDate(context, day)} · ${appointmentTime(minute)}"
 
-    fun shareText(profileName: String?, includeNote: Boolean): String = buildList {
-        add("Doktor randevusu")
-        profileName?.let { add("Profil: $it") }
-        add("Tarih ve saat: ${label()}")
-        add("Hastane / klinik: $hospital")
-        add("Bölüm: $department")
-        if (doctor.isNotBlank()) add("Doktor: $doctor")
+    fun shareText(context: Context, profileName: String?, includeNote: Boolean): String = buildList {
+        add(context.getString(R.string.doctor_appointment))
+        profileName?.let { add(context.getString(R.string.profile, it)) }
+        add(context.getString(R.string.date_and_time, label(context)))
+        add(context.getString(R.string.hospital_or_clinic, hospital))
+        add(context.getString(R.string.department, department))
+        if (doctor.isNotBlank()) add(context.getString(R.string.doctor, doctor))
         if (status != APPOINTMENT_SCHEDULED) {
-            statusLabels.firstOrNull { it.first == status }?.let { add("Durum: ${it.second}") }
+            statusLabels.firstOrNull { it.first == status }?.let { add(context.getString(R.string.status, context.getString(it.second))) }
         }
-        if (includeNote && note.isNotBlank()) add("Not: $note")
+        if (includeNote && note.isNotBlank()) add(context.getString(R.string.note, note))
     }.joinToString("\n")
 }
 
-private fun appointmentDate(day: Long) = LocalDate.ofEpochDay(day).format(appointmentDateFormat)
+private fun appointmentDate(context: Context, day: Long) = LocalDate.ofEpochDay(day).localizedDate(context)
 private fun appointmentTime(minute: Int) = LocalTime.of(minute / 60, minute % 60).format(appointmentTimeFormat)
 
 internal fun LazyListScope.appointmentItems(
+    context: Context,
     appointments: List<Appointment>,
     now: Long,
     notifications: Boolean,
@@ -83,26 +83,26 @@ internal fun LazyListScope.appointmentItems(
     enableNotifications: () -> Unit,
     enableExact: () -> Unit
 ) {
-    item { TextButton(onClick = importCalendar) { Text("Takvimden al") } }
+    item { TextButton(onClick = importCalendar) { Text(context.getString(R.string.import_from_calendar)) } }
     if (!notifications || !exact) item {
         if (!notifications) {
-            Text("Randevu bildirimleri kapalı.", style = MaterialTheme.typography.bodySmall)
-            TextButton(onClick = enableNotifications) { Text("Randevu bildirimlerini aç") }
+            Text(context.getString(R.string.appointment_notifications_are_off), style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = enableNotifications) { Text(context.getString(R.string.enable_appointment_notifications)) }
         }
         if (!exact) {
-            Text("Hatırlatma bildirimi gecikebilir.", style = MaterialTheme.typography.bodySmall)
-            TextButton(onClick = enableExact) { Text("Kesin alarm iznini aç") }
+            Text(context.getString(R.string.reminder_notifications_may_be_delayed), style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = enableExact) { Text(context.getString(R.string.allow_exact_alarms)) }
         }
     }
     val zone = ZoneId.systemDefault()
     val (upcoming, past) = appointments.partition { it.status == APPOINTMENT_SCHEDULED && it.startsAt(zone) >= now }
-    item { Text("Yaklaşan", style = MaterialTheme.typography.titleMedium) }
-    if (upcoming.isEmpty()) item { Text("Yaklaşan randevu yok.", style = MaterialTheme.typography.bodySmall) }
+    item { Text(context.getString(R.string.upcoming), style = MaterialTheme.typography.titleMedium) }
+    if (upcoming.isEmpty()) item { Text(context.getString(R.string.no_upcoming_appointments), style = MaterialTheme.typography.bodySmall) }
     items(upcoming, key = { "appointment-${it.id}" }) { appointment ->
         AppointmentCard(appointment, false, { edit(appointment) }, { share(appointment) })
     }
     if (past.isNotEmpty()) {
-        item { Text("Geçmiş ve iptal edilenler", style = MaterialTheme.typography.titleMedium) }
+        item { Text(context.getString(R.string.past_and_canceled), style = MaterialTheme.typography.titleMedium) }
         items(past.asReversed(), key = { "appointment-${it.id}" }) { appointment ->
             AppointmentCard(appointment, true, { edit(appointment) }, { share(appointment) })
         }
@@ -116,9 +116,9 @@ private fun AppointmentCard(appointment: Appointment, past: Boolean, edit: () ->
     OutlinedCard(onClick = edit, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(appointment.label(), Modifier.weight(1f), style = MaterialTheme.typography.labelLarge,
+                Text(appointment.label(context), Modifier.weight(1f), style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary)
-                TextButton(onClick = share) { Text("Paylaş") }
+                TextButton(onClick = share) { Text(context.getString(R.string.share)) }
             }
             Text(appointment.hospital, style = MaterialTheme.typography.titleMedium)
             Text(listOf(appointment.department, appointment.doctor).filter(String::isNotBlank).joinToString(" · "),
@@ -127,18 +127,18 @@ private fun AppointmentCard(appointment: Appointment, past: Boolean, edit: () ->
                 Text(appointment.note, style = MaterialTheme.typography.bodySmall)
             }
             if (past) {
-                val label = if (appointment.status == APPOINTMENT_SCHEDULED) "Randevu zamanı geçti"
-                    else statusLabels.first { it.first == appointment.status }.second
+                val label = if (appointment.status == APPOINTMENT_SCHEDULED) context.getString(R.string.appointment_time_has_passed)
+                    else context.getString(statusLabels.first { it.first == appointment.status }.second)
                 Text(label, style = MaterialTheme.typography.labelSmall)
             } else {
                 val reminders = reminderLabels.filter { appointment.reminderMask and it.first != 0 }
                 if (reminders.isNotEmpty()) {
-                    Text(reminders.joinToString(" · ") { it.second }, style = MaterialTheme.typography.labelSmall)
+                    Text(reminders.joinToString(" · ") { context.getString(it.second) }, style = MaterialTheme.typography.labelSmall)
                 }
                 TextButton(onClick = { calendarUnavailable = !openCalendarInsert(context, appointment) }) {
-                    Text("Takvime ekle")
+                    Text(context.getString(R.string.add_to_calendar))
                 }
-                if (calendarUnavailable) Text("Telefonda takvim uygulaması bulunamadı.")
+                if (calendarUnavailable) Text(context.getString(R.string.no_calendar_app_was_found_on_this))
             }
         }
     }
@@ -150,32 +150,32 @@ internal fun AppointmentShareDialog(appointment: Appointment, profileName: Strin
     var includeProfile by rememberSaveable(appointment.id) { mutableStateOf(false) }
     var includeNote by rememberSaveable(appointment.id) { mutableStateOf(false) }
     var unavailable by rememberSaveable(appointment.id) { mutableStateOf(false) }
-    val message = appointment.shareText(profileName.takeIf { includeProfile }, includeNote)
+    val message = appointment.shareText(context, profileName.takeIf { includeProfile }, includeNote)
     AlertDialog(
         onDismissRequest = close,
-        title = { Text("Randevuyu paylaş") },
+        title = { Text(context.getString(R.string.share_appointment)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(message, style = MaterialTheme.typography.bodyMedium)
-                if (profileName != null) ShareOption("Profil adını ekle", includeProfile) { includeProfile = it }
-                if (appointment.note.isNotBlank()) ShareOption("Randevu notunu ekle", includeNote) { includeNote = it }
-                if (unavailable) Text("Android paylaşım menüsü açılamadı.", color = MaterialTheme.colorScheme.error)
+                if (profileName != null) ShareOption(context.getString(R.string.include_profile_name), includeProfile) { includeProfile = it }
+                if (appointment.note.isNotBlank()) ShareOption(context.getString(R.string.include_appointment_note), includeNote) { includeNote = it }
+                if (unavailable) Text(context.getString(R.string.the_android_share_menu_could_not_open), color = MaterialTheme.colorScheme.error)
             }
         },
         confirmButton = {
             TextButton(onClick = {
                 val send = Intent(Intent.ACTION_SEND).setType("text/plain")
-                    .putExtra(Intent.EXTRA_SUBJECT, "Doktor randevusu")
+                    .putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.doctor_appointment))
                     .putExtra(Intent.EXTRA_TEXT, message)
                 try {
-                    context.startActivity(Intent.createChooser(send, "Randevuyu paylaş"))
+                    context.startActivity(Intent.createChooser(send, context.getString(R.string.share_appointment)))
                     close()
                 } catch (_: ActivityNotFoundException) {
                     unavailable = true
                 }
-            }) { Text("Paylaşım menüsünü aç") }
+            }) { Text(context.getString(R.string.open_share_menu)) }
         },
-        dismissButton = { TextButton(onClick = close) { Text("Vazgeç") } }
+        dismissButton = { TextButton(onClick = close) { Text(context.getString(R.string.cancel)) } }
     )
 }
 
@@ -212,55 +212,55 @@ internal fun AppointmentEditor(
     val startsAt = draft.startsAt(ZoneId.systemDefault())
     AlertDialog(
         onDismissRequest = close,
-        title = { Text(if (appointment == null) "Randevu ekle" else "Randevuyu düzenle") },
+        title = { Text(if (appointment == null) context.getString(R.string.add_appointment) else context.getString(R.string.edit_appointment)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Profil · ${profile.name}", style = MaterialTheme.typography.labelLarge)
-                if (imported != null) Text("Takvimden gelen bilgileri kontrol et.", style = MaterialTheme.typography.bodySmall)
+                Text(context.getString(R.string.profile_37, profile.name), style = MaterialTheme.typography.labelLarge)
+                if (imported != null) Text(context.getString(R.string.review_the_information_imported_from_your_calendar), style = MaterialTheme.typography.bodySmall)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     TextButton(onClick = {
                         val date = LocalDate.ofEpochDay(day)
                         DatePickerDialog(context, { _, year, month, monthDay ->
                             day = LocalDate.of(year, month + 1, monthDay).toEpochDay()
                         }, date.year, date.monthValue - 1, date.dayOfMonth).show()
-                    }) { Text(appointmentDate(day)) }
+                    }) { Text(appointmentDate(context, day)) }
                     TextButton(onClick = {
                         TimePickerDialog(context, { _, hour, minutes ->
                             minute = hour * 60 + minutes
                         }, minute / 60, minute % 60, true).show()
                     }) { Text(appointmentTime(minute)) }
                 }
-                OutlinedTextField(hospital, { hospital = it }, label = { Text("Hastane / klinik") }, singleLine = true)
-                OutlinedTextField(department, { department = it }, label = { Text("Bölüm") }, singleLine = true)
-                OutlinedTextField(doctor, { doctor = it }, label = { Text("Doktor (isteğe bağlı)") }, singleLine = true)
-                OutlinedTextField(note, { note = it }, label = { Text("Not (isteğe bağlı)") }, maxLines = 3)
+                OutlinedTextField(hospital, { hospital = it }, label = { Text(context.getString(R.string.hospital_or_clinic_39)) }, singleLine = true)
+                OutlinedTextField(department, { department = it }, label = { Text(context.getString(R.string.department_40)) }, singleLine = true)
+                OutlinedTextField(doctor, { doctor = it }, label = { Text(context.getString(R.string.doctor_optional)) }, singleLine = true)
+                OutlinedTextField(note, { note = it }, label = { Text(context.getString(R.string.note_optional)) }, maxLines = 3)
                 if (appointment != null) {
-                    Text("Randevu durumu", style = MaterialTheme.typography.labelLarge)
+                    Text(context.getString(R.string.appointment_status), style = MaterialTheme.typography.labelLarge)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         statusLabels.forEach { (value, label) ->
-                            FilterChip(selected = status == value, onClick = { status = value }, label = { Text(label) })
+                            FilterChip(selected = status == value, onClick = { status = value }, label = { Text(context.getString(label)) })
                         }
                     }
                 }
                 if (status == APPOINTMENT_SCHEDULED) {
-                    Text("Hatırlatmalar", style = MaterialTheme.typography.labelLarge)
+                    Text(context.getString(R.string.reminders), style = MaterialTheme.typography.labelLarge)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         reminderLabels.forEach { (flag, label) ->
-                            FilterChip(selected = mask and flag != 0, onClick = { mask = mask xor flag }, label = { Text(label) })
+                            FilterChip(selected = mask and flag != 0, onClick = { mask = mask xor flag }, label = { Text(context.getString(label)) })
                         }
                     }
                     if (appointmentReminders.any { (flag, offset) ->
                             mask and flag != 0 && startsAt - offset * 60_000L < now
                         }) {
-                        Text("Saati geçmiş hatırlatmalar atlanır.", style = MaterialTheme.typography.bodySmall)
+                        Text(context.getString(R.string.reminders_whose_time_has_passed_are_skipped), style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
         },
         confirmButton = {
             TextButton(enabled = draft.hospital.isNotBlank() && draft.department.isNotBlank(),
-                onClick = { save(draft) }) { Text("Kaydet") }
+                onClick = { save(draft) }) { Text(context.getString(R.string.save)) }
         },
-        dismissButton = { TextButton(onClick = close) { Text("Vazgeç") } }
+        dismissButton = { TextButton(onClick = close) { Text(context.getString(R.string.cancel)) } }
     )
 }
